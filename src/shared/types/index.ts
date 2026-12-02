@@ -81,7 +81,12 @@ export interface CalendarEvent {
   allDay: boolean
   location: string
   isLocalEvent: boolean
-  /** Local events only; null = the default color from Settings. Synced events take the calendar color */
+  /** Local events: the local calendar they are on; null = the built-in "Local events". */
+  localCalendarId: string | null
+  /**
+   * Local events: their own color; null = their local calendar's. Team calendars by caller:
+   * the color of the member whose app the interview came from. Other events take the calendar color.
+   */
   color: string | null
   /** Minutes before start to show a notification (local events only) */
   reminderMinutes: number | null
@@ -181,6 +186,23 @@ export interface LocalEventInput {
   reminderMinutes: number | null
   /** null = does not repeat */
   recurrence: RecurrenceRule | null
+  /** The local calendar it goes on; null = the built-in "Local events". */
+  localCalendarId: string | null
+}
+
+/** A local calendar added besides the built-in "Local events". */
+export interface LocalCalendarRow {
+  id: string
+  name: string
+  color: string
+  /** Sent to Teamwork (shared with the team); otherwise only on this computer. */
+  shared: boolean
+}
+
+export interface LocalCalendarInput {
+  name: string
+  color: string
+  shared: boolean
 }
 
 export interface Note {
@@ -338,6 +360,17 @@ export interface CalendarApi {
      */
     pickIcsFile(): Promise<string | null>
   }
+  /** Local calendars besides the built-in "Local events". */
+  localCalendars: {
+    list(): Promise<LocalCalendarRow[]>
+    create(input: LocalCalendarInput): Promise<LocalCalendarRow>
+    /** Turning `shared` off deletes its upcoming interviews from Teamwork. */
+    update(id: string, patch: Partial<LocalCalendarInput>): Promise<LocalCalendarRow>
+    /** Deletes the calendar and its events. */
+    remove(id: string): Promise<void>
+    eventCount(id: string): Promise<number>
+    onChanged(callback: () => void): () => void
+  }
   events: {
     listInRange(start: string, end: string): Promise<CalendarEvent[]>
     get(id: string): Promise<CalendarEvent | null>
@@ -451,8 +484,6 @@ export interface CalendarApi {
     shareLink(interviewId: string, url: string | null): Promise<{ queued: boolean }>
     /** Changes the Teamwork color of a caller's (or the Unassigned) Teamwork calendar, for everyone. */
     setColor(calendarId: string, color: string): Promise<{ queued: boolean }>
-    /** Owners: the Teamwork calendars by caller, or by bidder. */
-    setTeamworkView(view: TeamworkView): Promise<CallerStatus>
     /** The Team view's Day board for the interviews between `from` and `to` (ISO). */
     teamBoard(from: string, to: string): Promise<TeamBoard>
     /** Job links the interview probably came from (only while company and role are empty). */
@@ -559,13 +590,18 @@ export interface CallerWorkspace {
   canShareAny: boolean
   /** May change callers' and the Unassigned color on Teamwork (members or calendar management). */
   canSetColors?: boolean
-  /** An owner (or the admin): may show the Teamwork calendars by bidder. */
+  /** An owner (or the admin): may run the team Sync. */
   isOwner?: boolean
+  /**
+   * Sees the whole team's interviews (Teamwork's "Team view in the desktop app"
+   * permission): the Team side of the calendar. Without it, only Personal.
+   */
+  canSeeTeam?: boolean
 }
 
 /**
- * How the Teamwork calendars are split: one per caller (and Unassigned), or,
- * for owners, one per bidder (who brought each interview in).
+ * How the Team calendars are split: one per caller (and Unassigned), the
+ * default, or one per member whose app each interview came from ("From").
  */
 export type TeamworkView = 'callers' | 'bidders'
 
@@ -588,8 +624,6 @@ export interface CallerStatus {
   cachedAt: string | null
   /** Teamwork no longer accepts this version of the app: why, and what to do. Nothing syncs until it's updated. */
   updateRequired: string | null
-  /** How the Teamwork calendars are split now ("bidders" only for owners). */
-  teamworkView: TeamworkView
   /**
    * Signed in with an overview account (e.g. the group's CEO): no workspace; the
    * groups it was given show as read-only calendars, and the Team view dives into one.
@@ -726,8 +760,19 @@ export interface CallerProfile {
 
 export interface CallerShares {
   calendars: CallerShareRow[]
-  /** The member's local events, sent as one calendar. */
-  local: { send: boolean; eventCount: number | null; lastUploadAt: string | null; lastError: string | null }
+  /** The member's local calendars ('local': the built-in Local events), each sent as one calendar unless private. */
+  locals: CallerLocalShare[]
+}
+
+export interface CallerLocalShare {
+  /** 'local' for the built-in Local events, else the local calendar's id. */
+  id: string
+  name: string
+  color: string
+  send: boolean
+  eventCount: number | null
+  lastUploadAt: string | null
+  lastError: string | null
 }
 
 /** Events shared one by one with a profile (sent as one "picked interviews" calendar). */

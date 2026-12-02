@@ -185,7 +185,26 @@ export const migrations: Migration[] = [
     data       BLOB NOT NULL,
     created_at TEXT NOT NULL
   );
-  `
+  `,
+  // v15: more local calendars besides the built-in "Local events" (which stays
+  // local_calendar_id NULL, with its color and visibility in Settings). `shared`:
+  // sent to Teamwork (with the team) or kept on this computer only.
+  (db) => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS local_calendars (
+        id         TEXT PRIMARY KEY,
+        name       TEXT NOT NULL,
+        color      TEXT NOT NULL,
+        shared     INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+    `)
+    addColumn(db, 'events', 'local_calendar_id', 'TEXT')
+    addColumn(db, 'local_series', 'local_calendar_id', 'TEXT')
+    // A Team calendar's copy of an interview that is on another Team calendar too (by caller
+    // and by whose app it came from): its status, Important mark and note are the other's.
+    addColumn(db, 'events', 'alias_of', 'TEXT')
+  }
 ]
 
 /** SQL text, or a function for changes that need checks or data conversion. */

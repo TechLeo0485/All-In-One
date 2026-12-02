@@ -1,10 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { scopeHides, LOCAL_EVENTS_KEY, useAppStore, type EventCounts, type PeriodStats, type View } from '../stores/appStore'
+import {
+  localCalendarList,
+  localKeyOf,
+  scopeHides,
+  LOCAL_EVENTS_KEY,
+  useAppStore,
+  type EventCounts,
+  type PeriodStats,
+  type View
+} from '../stores/appStore'
 import { formatAge, formatRelative } from '../utils/dates'
 import { isProtonStale } from '../utils/proton'
 import { DEFAULT_EVENT_STATUSES } from '@shared/eventStatus'
-import { isAssignedSource, isOverviewSource, isTeamworkSource } from '@shared/sources'
-import type { EventStatusDef, ProtonAccount, TeamworkView } from '@shared/types'
+import { isAssignedSource, isOverviewSource, isTeamworkSource, teamCalendarSet } from '@shared/sources'
+import type { EventStatusDef, LocalCalendarRow, ProtonAccount } from '@shared/types'
 import { useNow } from '../hooks/useNow'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import {
@@ -27,6 +36,7 @@ import { Button, ColorDot, Spinner } from './ui'
 import { errorMessage } from '../utils/errors'
 import { AppLogo } from './AppLogo'
 import { TeamworkColorDialog } from './TeamworkColorDialog'
+import { LocalCalendarDialog } from './LocalCalendarDialog'
 import { SearchBox } from './SearchBox'
 import { APP_NAME } from '@shared/brand'
 
@@ -166,7 +176,7 @@ function useSelectedEventFlash(): { key: string; token: number } | null {
       .get(selectedEventId)
       .then((event) => {
         if (cancelled || !event) return
-        setFlash({ key: event.calendarId ?? LOCAL_EVENTS_KEY, token: ++token.current })
+        setFlash({ key: event.calendarId ?? localKeyOf(event), token: ++token.current })
       })
       .catch(() => undefined) // only a visual hint; the details panel reports errors
     return () => {
@@ -311,17 +321,16 @@ function useTeamworkAvatars(): Record<string, string> {
 }
 
 /**
- * What the signed-in member may do with the Teamwork calendars: change colors
- * (owners, the admin, calendar managers), and, owners only, show them by bidder.
+ * What the signed-in member may do with the Team calendars: change colors
+ * (owners, the admin, calendar managers) and run the team Sync (owners).
  */
 interface TeamworkSidebarInfo {
   canSetColors: boolean
   isOwner: boolean
-  view: TeamworkView
 }
 
 function useTeamworkSidebarInfo(): TeamworkSidebarInfo {
-  const [info, setInfo] = useState<TeamworkSidebarInfo>({ canSetColors: false, isOwner: false, view: 'callers' })
+  const [info, setInfo] = useState<TeamworkSidebarInfo>({ canSetColors: false, isOwner: false })
   useEffect(() => {
     let alive = true
     const load = (): void => {
@@ -330,7 +339,7 @@ function useTeamworkSidebarInfo(): TeamworkSidebarInfo {
         .then((s) => {
           if (!alive) return
           const w = s.workspaces.find((x) => x.slug === s.workspaceSlug)
-          setInfo({ canSetColors: Boolean(w?.canSetColors), isOwner: Boolean(w?.isOwner), view: s.teamworkView })
+          setInfo({ canSetColors: Boolean(w?.canSetColors), isOwner: Boolean(w?.isOwner) })
         })
         .catch(() => undefined)
     }
@@ -344,9 +353,9 @@ function useTeamworkSidebarInfo(): TeamworkSidebarInfo {
   return info
 }
 
-/** The member's own Teamwork calendar first, callers by name, Unassigned last. */
+/** The member's own Team calendar first, the others by name, Unassigned last. */
 function teamworkRank(c: { name: string; sourceUrl: string }): number {
-  if (c.sourceUrl.endsWith('/unassigned')) return 2
+  if (c.sourceUrl.endsWith('unassigned')) return 2
   return c.name.endsWith('(you)') ? 0 : 1
 }
 
@@ -528,6 +537,8 @@ function SidebarContent({ focusSearch, toggleTitle, onToggle }: { focusSearch: b
   const teamworkInfo = useTeamworkSidebarInfo()
   const canSetTeamworkColors = teamworkInfo.canSetColors
   const [coloring, setColoring] = useState<{ id: string; name: string; color: string } | null>(null)
+  // The local calendar being added (null row) or changed; 'builtIn': the built-in Local events.
+  const [editingLocal, setEditingLocal] = useState<{ row: LocalCalendarRow | null; builtIn: boolean } | null>(null)
   const now = useNow() // keeps "Last sync … ago" and the stale-sync badges current
   const calendars = useAppStore((s) => s.calendars)
   const settings = useAppStore((s) => s.settings)
@@ -546,25 +557,37 @@ function SidebarContent({ focusSearch, toggleTitle, onToggle }: { focusSearch: b
   const hidden = settings?.hiddenCalendarIds ?? []
   const scope = useAppStore((s) => s.calendarScope)
   const setCalendarScope = useAppStore((s) => s.setCalendarScope)
+  const teamView = useAppStore((s) => s.teamView)
+  const setTeamView = useAppStore((s) => s.setTeamView)
+  const localCalendars = useAppStore((s) => s.localCalendars)
   const showCalendars = useAppStore((s) => s.showCalendars)
   const allEnabled = useMemo(() => calendars.filter((c) => c.enabled), [calendars])
-  // Mine / Team: once there are Teamwork calendars, the list shows one side at a time.
-  const hasTeam = allEnabled.some((c) => isTeamworkSource(c.sourceUrl))
-  const enabled = useMemo(() => allEnabled.filter((c) => !scopeHides(c, scope, hasTeam)), [allEnabled, scope, hasTeam])
+  // Personal / Team: once there are Team calendars, the list shows one side at a time (Team: From or Caller).
+  const hasTeam = allEnabled.some((c) => isTeamworkSource(c.sourceUrl) && !isAssignedSource(c.sourceUrl))
+  const hasTeamSets = allEnabled.some((c) => teamCalendarSet(c.sourceUrl) !== null)
+  const enabled = useMemo(
+    () => allEnabled.filter((c) => !scopeHides(c, scope, hasTeam, teamView)),
+    [allEnabled, scope, hasTeam, teamView]
+  )
   const localInView = !hasTeam || scope === 'mine'
-  const showLocal = (settings?.showLocalEvents ?? true) && localInView
-  const inView = enabled.map((c) => c.id)
-  const allShown = enabled.every((c) => !hidden.includes(c.id)) && (!localInView || (settings?.showLocalEvents ?? true))
-  const noneShown = enabled.every((c) => hidden.includes(c.id)) && (!localInView || !(settings?.showLocalEvents ?? true))
+  // The built-in Local events and the added local calendars (Personal only).
+  const locals = useMemo(() => (localInView ? localCalendarList(settings, localCalendars) : []), [localInView, settings, localCalendars])
+  const builtInShown = settings?.showLocalEvents ?? true
+  // Calendars here hidden through the hidden list: the calendars, and the added local calendars.
+  const inView = [...enabled.map((c) => c.id), ...locals.filter((l) => l.row).map((l) => l.key)]
+  const rowsInView = inView.length + (localInView ? 1 : 0)
+  const allShown = inView.every((id) => !hidden.includes(id)) && (!localInView || builtInShown)
+  const noneShown = inView.every((id) => hidden.includes(id)) && (!localInView || !builtInShown)
   const showAll = (): void => void showCalendars(inView, inView, localInView ? true : undefined)
   const showNone = (): void => void showCalendars(inView, [], localInView ? false : undefined)
-  const showOnly = (id: string | null): void => void showCalendars(inView, id ? [id] : [], localInView ? id === null : undefined)
+  const showOnly = (key: string): void =>
+    void showCalendars(inView, key === LOCAL_EVENTS_KEY ? [] : [key], localInView ? key === LOCAL_EVENTS_KEY : undefined)
 
-  // Totals of what the calendar shows: visible calendars plus local events (unless hidden).
+  // Totals of what the calendar shows: visible calendars plus the local calendars shown.
   const summary = useMemo(() => {
     if (!periodStats) return null
     const keys = enabled.filter((c) => !hidden.includes(c.id)).map((c) => c.id)
-    if (showLocal) keys.push(LOCAL_EVENTS_KEY)
+    for (const l of locals) if (l.visible) keys.push(l.key)
     const sum: EventCounts = { total: 0, done: 0, scheduled: 0, statuses: {} }
     for (const key of keys) {
       const c = periodStats.counts[key]
@@ -575,7 +598,7 @@ function SidebarContent({ focusSearch, toggleTitle, onToggle }: { focusSearch: b
       for (const [id, n] of Object.entries(c.statuses)) sum.statuses[id] = (sum.statuses[id] ?? 0) + n
     }
     return sum
-  }, [periodStats, enabled, hidden, showLocal])
+  }, [periodStats, enabled, hidden, locals])
 
   // Group calendars under their Proton account (5+ accounts get crowded otherwise).
   const teamworkAvatars = useTeamworkAvatars()
@@ -597,7 +620,7 @@ function SidebarContent({ focusSearch, toggleTitle, onToggle }: { focusSearch: b
       if (items.length === 1 && !alert) singles.push(items[0]!)
       else if (items.length || alert) result.push({ key: a.id, title: a.label, alert, account: a, items })
     }
-    // Teamwork: one calendar per caller, the member's own first and Unassigned last.
+    // Team: one calendar per member (From) or per caller (Caller), the member's own first and Unassigned last.
     const teamwork = enabled
       .filter((c) => isTeamworkSource(c.sourceUrl))
       .sort((a, b) => teamworkRank(a) - teamworkRank(b) || a.name.localeCompare(b.name))
@@ -608,15 +631,23 @@ function SidebarContent({ focusSearch, toggleTitle, onToggle }: { focusSearch: b
     if (other.length) result.push({ key: 'other', title: result.length || teamwork.length ? 'Other calendars' : null, items: other })
     // An overview account's calendars are its groups (labels, never the workspaces' names).
     if (teamwork.length) {
-      result.push({ key: 'teamwork', title: teamwork.every((c) => isOverviewSource(c.sourceUrl)) ? 'Groups' : 'Teamwork', items: teamwork })
+      const title = teamwork.every((c) => isOverviewSource(c.sourceUrl))
+        ? 'Groups'
+        : teamView === 'bidders'
+          ? 'From (whose app)'
+          : 'Callers'
+      result.push({ key: 'teamwork', title, items: teamwork })
     }
     return result
-  }, [accounts, enabled])
+  }, [accounts, enabled, teamView])
 
   return (
     <>
       {coloring && (
         <TeamworkColorDialog calendarId={coloring.id} name={coloring.name} color={coloring.color} onClose={() => setColoring(null)} />
+      )}
+      {editingLocal && (
+        <LocalCalendarDialog calendar={editingLocal.row} builtIn={editingLocal.builtIn} onClose={() => setEditingLocal(null)} />
       )}
       <div className="flex items-center gap-2.5 pt-4 pr-3 pb-3 pl-4">
         <button
@@ -684,12 +715,16 @@ function SidebarContent({ focusSearch, toggleTitle, onToggle }: { focusSearch: b
                   role="radio"
                   aria-checked={scope === s}
                   onClick={() => setCalendarScope(s)}
-                  title={s === 'mine' ? 'Your own calendars and local events' : 'The Teamwork calendars (and, in the Day view, the team board)'}
+                  title={
+                    s === 'mine'
+                      ? 'Your own calendars, local calendars and the interviews assigned to you'
+                      : "The team's interviews, by caller or by whose app they came from (in the Day view, the team board)"
+                  }
                   className={`flex-1 rounded px-2 py-1 text-xs font-medium transition-colors ${
                     scope === s ? 'bg-slate-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  {s === 'mine' ? 'Mine' : 'Team'}
+                  {s === 'mine' ? 'Personal' : 'Team'}
                 </button>
               ))}
             </div>
@@ -715,6 +750,31 @@ function SidebarContent({ focusSearch, toggleTitle, onToggle }: { focusSearch: b
             </button>
           </div>
         </div>
+
+        {hasTeamSets && scope === 'team' && (
+          <div role="radiogroup" aria-label="Team calendars by" className="mx-2 mb-2 flex items-center gap-px rounded-md bg-slate-800/60 p-0.5">
+            {(
+              [
+                ['callers', 'Caller', 'One calendar per caller and Unassigned: how many calls each takes. Only shows one caller, in the colors of the apps the calls came from.'],
+                ['bidders', 'From', 'One calendar per member whose app the interviews came from, with who takes each one.']
+              ] as const
+            ).map(([value, label, title]) => (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={teamView === value}
+                onClick={() => setTeamView(value)}
+                title={title}
+                className={`flex-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  teamView === value ? 'bg-slate-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {groups.map((group) => (
           <div key={group.key} className="mb-2">
@@ -775,26 +835,47 @@ function SidebarContent({ focusSearch, toggleTitle, onToggle }: { focusSearch: b
                   syncTitle={c.accountId ? `Sync ${group.title ?? 'this Proton account'}` : `Sync ${c.name}`}
                   counts={periodStats ? (periodStats.counts[c.id] ?? NO_EVENTS) : undefined}
                   flashKey={flashKeyFor(c.id)}
-                  onOnly={inView.length + (localInView ? 1 : 0) > 1 ? () => showOnly(c.id) : undefined}
+                  onOnly={rowsInView > 1 ? () => showOnly(c.id) : undefined}
                 />
               ))}
             </ul>
           </div>
         ))}
 
-        <ul className="space-y-0.5">
-          {settings && localInView && (
-            <CalendarRow
-              name="Local events"
-              counts={periodStats ? (periodStats.counts[LOCAL_EVENTS_KEY] ?? NO_EVENTS) : undefined}
-              flashKey={flashKeyFor(LOCAL_EVENTS_KEY)}
-              color={settings.localEventColor}
-              visible={settings.showLocalEvents}
-              onToggle={() => void updateSettings({ showLocalEvents: !settings.showLocalEvents })}
-              onOnly={inView.length ? () => showOnly(null) : undefined}
-            />
-          )}
-        </ul>
+        {settings && localInView && (
+          <div className="mb-2">
+            <div className="flex items-center gap-1 px-2 pt-1 pb-0.5">
+              <span className="flex-1 truncate text-[11px] font-medium text-slate-400">Local calendars</span>
+              <button
+                type="button"
+                onClick={() => setEditingLocal({ row: null, builtIn: false })}
+                title="Add a local calendar: shared with the team, or only for you"
+                aria-label="Add a local calendar"
+                className="flex shrink-0 items-center gap-0.5 rounded px-1 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+              >
+                <PlusIcon size={10} /> Add
+              </button>
+            </div>
+            <ul className="space-y-0.5">
+              {locals.map((l) => (
+                <CalendarRow
+                  key={l.key}
+                  name={l.row ? `${l.name}${l.row.shared ? '' : ' (only me)'}` : l.name}
+                  counts={periodStats ? (periodStats.counts[l.key] ?? NO_EVENTS) : undefined}
+                  flashKey={flashKeyFor(l.key)}
+                  color={l.color}
+                  visible={l.visible}
+                  onToggle={() =>
+                    void (l.row ? toggleVisibility(l.key) : updateSettings({ showLocalEvents: !settings.showLocalEvents }))
+                  }
+                  onColor={() => setEditingLocal({ row: l.row, builtIn: !l.row })}
+                  colorTitle={l.row ? `Edit ${l.name}` : 'Color of Local events'}
+                  onOnly={rowsInView > 1 ? () => showOnly(l.key) : undefined}
+                />
+              ))}
+            </ul>
+          </div>
+        )}
 
         {enabled.length === 0 && (
           <p className="mt-2 px-2 text-xs text-slate-500">

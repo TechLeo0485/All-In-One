@@ -13,7 +13,7 @@ import { DEFAULT_EVENT_STATUSES, DEFAULT_IMPORTANT_COLOR, findStatus, FOLLOW_UP_
 import { findMeetingUrl } from '@shared/meetingLink'
 import { isOverviewSource, isTeamworkSource } from '@shared/sources'
 import { describeRecurrence } from '@shared/recurrence'
-import { useAppStore } from '../stores/appStore'
+import { useAppStore, useLocalCalendarName, useLocalEventColor } from '../stores/appStore'
 import { useEventDetails } from '../hooks/useEventDetails'
 import {
   addDays,
@@ -1085,7 +1085,8 @@ export function EventDetailsPanel() {
   const selectedEventId = useAppStore((s) => s.selectedEventId)
   const selectEvent = useAppStore((s) => s.selectEvent)
   const calendars = useAppStore((s) => s.calendars)
-  const localColor = useAppStore((s) => s.settings?.localEventColor ?? '#10b981')
+  const localColorOf = useLocalEventColor()
+  const localName = useLocalCalendarName()
   const openEventEditor = useAppStore((s) => s.openEventEditor)
   const deleteLocalEvent = useAppStore((s) => s.deleteLocalEvent)
   const askConfirm = useAppStore((s) => s.askConfirm)
@@ -1176,7 +1177,7 @@ export function EventDetailsPanel() {
   const overviewItem = Boolean(calendar && isOverviewSource(calendar.sourceUrl))
   const readOnlyItem = busyItem || overviewItem
   const hasMoreDetails = !busyItem && Boolean(event && (meetingUrl || event.description || event.isLocalEvent))
-  const color = event?.isLocalEvent ? (event.color ?? localColor) : (calendar?.color ?? '#64748b')
+  const color = event?.isLocalEvent ? localColorOf(event) : (calendar?.color ?? '#64748b')
 
   const body = (
     <div className="space-y-6">
@@ -1224,7 +1225,7 @@ export function EventDetailsPanel() {
               )}
               <p className="flex items-center gap-2 text-xs text-slate-500">
                 {event.isLocalEvent ? (
-                  'Local event (only stored in this app)'
+                  `${localName(event)} · local (stored in this app)`
                 ) : (
                   <>
                     <LockIcon size={12} /> {calendar?.name ?? 'Calendar'}

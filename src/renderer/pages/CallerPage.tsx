@@ -296,7 +296,7 @@ function Connected({
     }
   }
 
-  const sharedCount = (shares?.calendars.filter((c) => c.share).length ?? 0) + (shares?.local.send ? 1 : 0)
+  const sharedCount = (shares?.calendars.filter((c) => c.share).length ?? 0) + (shares?.locals.filter((l) => l.send).length ?? 0)
 
   return (
     <div className="space-y-6">
@@ -404,16 +404,19 @@ function Connected({
                 }
               />
             ))}
-            <ShareRow
-              name="Local events"
-              color="#10b981"
-              source="Made in this app"
-              send={shares.local.send}
-              blocked={null}
-              sent={shares.local.send && shares.local.eventCount !== null ? shares.local : null}
-              busy={busyId === 'local'}
-              onChange={(on) => void act('local', () => (on ? window.api.caller.share('local') : window.api.caller.unshare('local')))}
-            />
+            {shares.locals.map((l) => (
+              <ShareRow
+                key={l.id}
+                name={l.name}
+                color={l.color}
+                source={l.id === 'local' ? 'Made in this app' : l.send ? 'Local calendar · shared with the team' : 'Local calendar · only me'}
+                send={l.send}
+                blocked={null}
+                sent={l.send && l.eventCount !== null ? l : null}
+                busy={busyId === l.id}
+                onChange={(on) => void act(l.id, () => (on ? window.api.caller.share(l.id) : window.api.caller.unshare(l.id)))}
+              />
+            ))}
           </ul>
         )}
       </section>

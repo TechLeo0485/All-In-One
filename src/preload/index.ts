@@ -15,6 +15,18 @@ const api: CalendarApi = {
     remove: (id) => ipcRenderer.invoke(IPC.calendarsRemove, id),
     pickIcsFile: () => ipcRenderer.invoke(IPC.calendarsPickIcsFile)
   },
+  localCalendars: {
+    list: () => ipcRenderer.invoke(IPC.localCalendarsList),
+    create: (input) => ipcRenderer.invoke(IPC.localCalendarsCreate, input),
+    update: (id, patch) => ipcRenderer.invoke(IPC.localCalendarsUpdate, id, patch),
+    remove: (id) => ipcRenderer.invoke(IPC.localCalendarsRemove, id),
+    eventCount: (id) => ipcRenderer.invoke(IPC.localCalendarsEventCount, id),
+    onChanged: (callback) => {
+      const listener = (): void => callback()
+      ipcRenderer.on(IPC.localCalendarsChanged, listener)
+      return () => ipcRenderer.removeListener(IPC.localCalendarsChanged, listener)
+    }
+  },
   events: {
     listInRange: (start, end) => ipcRenderer.invoke(IPC.eventsListInRange, start, end),
     get: (id) => ipcRenderer.invoke(IPC.eventsGet, id),
@@ -115,7 +127,6 @@ const api: CalendarApi = {
       ipcRenderer.invoke(IPC.callerUploadResume, interviewId, file ? webUtils.getPathForFile(file) : undefined),
     shareLink: (interviewId, url) => ipcRenderer.invoke(IPC.callerShareLink, interviewId, url),
     setColor: (calendarId, color) => ipcRenderer.invoke(IPC.callerSetColor, calendarId, color),
-    setTeamworkView: (view) => ipcRenderer.invoke(IPC.callerSetTeamworkView, view),
     cancelQueued: (id) => ipcRenderer.invoke(IPC.callerCancelQueued, id),
     teamBoard: (from, to) => ipcRenderer.invoke(IPC.callerTeamBoard, from, to),
     jobLinkSuggestions: (interviewId) => ipcRenderer.invoke(IPC.callerJobLinkSuggestions, interviewId),

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import type { EventSearchResult, SearchMatchField } from '@shared/types'
 import { findMatches, searchTerms } from '@shared/search'
-import { useAppStore, visibleCalendars } from '../stores/appStore'
+import { eventColor, useAppStore, useLocalCalendarName, visibleCalendars } from '../stores/appStore'
 import { formatEventWhen } from '../utils/dates'
 import { errorMessage } from '../utils/errors'
 import { SearchIcon, XIcon } from './icons'
@@ -125,12 +125,18 @@ export function SearchBox({ autoFocus = false }: { autoFocus?: boolean }) {
 
   // Only what the calendar shows: hidden calendars and hidden local events are left out.
   const scope = useAppStore((s) => s.calendarScope)
-  const shown = useMemo(() => visibleCalendars(calendars, settings, scope), [calendars, settings, scope])
-  const colors = useMemo(() => new Map(shown.calendars.map((c) => [c.id, c.color])), [shown])
-  const showLocal = shown.showLocal
-  const localColor = settings?.localEventColor ?? '#10b981'
-  const colorOf = (r: EventSearchResult): string | undefined =>
-    r.event.isLocalEvent ? (showLocal ? (r.event.color ?? localColor) : undefined) : colors.get(r.event.calendarId ?? '')
+  const teamView = useAppStore((s) => s.teamView)
+  const localCalendars = useAppStore((s) => s.localCalendars)
+  const localName = useLocalCalendarName()
+  const shown = useMemo(
+    () => visibleCalendars(calendars, settings, scope, teamView, localCalendars),
+    [calendars, settings, scope, teamView, localCalendars]
+  )
+  const filters = useMemo(
+    () => ({ calendars: new Map(shown.calendars.map((c) => [c.id, c.color])), locals: shown.locals, colorByFrom: shown.colorByFrom }),
+    [shown]
+  )
+  const colorOf = (r: EventSearchResult): string | undefined => eventColor(r.event, filters)
   const visible = (results ?? []).filter((r) => colorOf(r) !== undefined)
 
   const nowIso = new Date().toISOString()
@@ -235,7 +241,7 @@ export function SearchBox({ autoFocus = false }: { autoFocus?: boolean }) {
                         {formatEventWhen(r.event)}
                         {r.occurrences > 1 && ` · repeats, ${r.occurrences} matching dates`}
                         {' · '}
-                        {r.event.isLocalEvent ? 'Local event' : (r.calendarName ?? 'Calendar')}
+                        {r.event.isLocalEvent ? localName(r.event) : (r.calendarName ?? 'Calendar')}
                       </span>
                       {r.snippet && (
                         <span className="mt-0.5 block truncate text-xs text-slate-300">

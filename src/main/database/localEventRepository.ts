@@ -34,6 +34,7 @@ interface SeriesRow {
   exdates: string
   generated_until: string
   created_at: string
+  local_calendar_id: string | null
 }
 
 interface LocalRow {
@@ -132,8 +133,9 @@ function generate(db: Database.Database, series: SeriesRow, through: string): vo
   const { dates, complete } = occurrenceDates(rule, startDateOf(series.start_time, series.all_day === 1), through)
   const insert = db.prepare(
     `INSERT OR IGNORE INTO events (id, calendar_id, external_id, series_id, title, description, start_time, end_time,
-                                   all_day, location, is_local_event, color, reminder_minutes, search_text, created_at)
-     VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
+                                   all_day, location, is_local_event, color, reminder_minutes, search_text, created_at,
+                                   local_calendar_id)
+     VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`
   )
   const searchText = eventSearchText({ ...series, attendees: [] })
   const now = new Date().toISOString()
@@ -153,7 +155,8 @@ function generate(db: Database.Database, series: SeriesRow, through: string): vo
       series.color,
       series.reminder_minutes,
       searchText,
-      now
+      now,
+      series.local_calendar_id
     )
   }
   db.prepare('UPDATE local_series SET generated_until = ? WHERE id = ?').run(complete ? COMPLETE : through, series.id)
@@ -163,8 +166,8 @@ function insertSeries(db: Database.Database, input: LocalEventInput, rule: Recur
   const id = randomUUID()
   db.prepare(
     `INSERT INTO local_series (id, title, description, location, color, reminder_minutes, all_day,
-                               start_time, end_time, rule, exdates, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                               start_time, end_time, rule, exdates, created_at, local_calendar_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     input.title,
@@ -177,7 +180,8 @@ function insertSeries(db: Database.Database, input: LocalEventInput, rule: Recur
     input.endTime,
     JSON.stringify(rule),
     JSON.stringify(exdates),
-    new Date().toISOString()
+    new Date().toISOString(),
+    input.localCalendarId
   )
   const series = getSeries(db, id)!
   generate(db, series, shiftDate(today(), HORIZON_DAYS))
@@ -187,8 +191,9 @@ function insertSeries(db: Database.Database, input: LocalEventInput, rule: Recur
 function insertSingle(db: Database.Database, input: LocalEventInput, id = randomUUID()): string {
   db.prepare(
     `INSERT INTO events (id, calendar_id, external_id, title, description, start_time, end_time,
-                         all_day, location, is_local_event, color, reminder_minutes, search_text, created_at)
-     VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
+                         all_day, location, is_local_event, color, reminder_minutes, search_text, created_at,
+                         local_calendar_id)
+     VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`
   ).run(
     id,
     input.title,
@@ -200,7 +205,8 @@ function insertSingle(db: Database.Database, input: LocalEventInput, id = random
     input.color,
     input.reminderMinutes,
     eventSearchText({ ...input, attendees: [] }),
-    new Date().toISOString()
+    new Date().toISOString(),
+    input.localCalendarId
   )
   return id
 }
@@ -209,7 +215,7 @@ function insertSingle(db: Database.Database, input: LocalEventInput, id = random
 function writeRow(db: Database.Database, id: string, input: LocalEventInput, extraSql = ''): void {
   db.prepare(
     `UPDATE events SET title = ?, description = ?, start_time = ?, end_time = ?, all_day = ?,
-                       location = ?, color = ?, reminder_minutes = ?, search_text = ?${extraSql}
+                       location = ?, color = ?, reminder_minutes = ?, search_text = ?, local_calendar_id = ?${extraSql}
      WHERE id = ? AND is_local_event = 1`
   ).run(
     input.title,
@@ -221,6 +227,7 @@ function writeRow(db: Database.Database, id: string, input: LocalEventInput, ext
     input.color,
     input.reminderMinutes,
     eventSearchText({ ...input, attendees: [] }),
+    input.localCalendarId,
     id
   )
 }
@@ -300,7 +307,7 @@ function updateAll(db: Database.Database, row: LocalRow, series: SeriesRow, inpu
   db.prepare('DELETE FROM events WHERE series_id = ?').run(series.id)
   db.prepare(
     `UPDATE local_series SET title = ?, description = ?, location = ?, color = ?, reminder_minutes = ?, all_day = ?,
-                             start_time = ?, end_time = ?, rule = ?, exdates = ?, generated_until = ''
+                             start_time = ?, end_time = ?, rule = ?, exdates = ?, generated_until = '', local_calendar_id = ?
      WHERE id = ?`
   ).run(
     input.title,
@@ -313,6 +320,7 @@ function updateAll(db: Database.Database, row: LocalRow, series: SeriesRow, inpu
     end,
     JSON.stringify(rule),
     JSON.stringify(parseDates(series.exdates).map((d) => shiftDate(d, delta))),
+    input.localCalendarId,
     series.id
   )
   const through = series.generated_until === COMPLETE || series.generated_until === '' ? today() : series.generated_until

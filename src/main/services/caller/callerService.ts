@@ -25,10 +25,10 @@ import type {
   CallerTag,
   CallerWorkspace,
   OpenEventRequest,
-  TeamworkView,
   TeamworkInterview
 } from '@shared/types'
 import { accountRepository } from '../../database/accountRepository'
+import { localCalendarRepository } from '../../database/localCalendarRepository'
 import { calendarRepository } from '../../database/calendarRepository'
 import { eventRepository } from '../../database/eventRepository'
 import { settingsRepository } from '../../database/settingsRepository'
@@ -118,11 +118,12 @@ const TEAMWORK_CALENDARS_KEY = 'caller.teamworkCalendars'
 const ASSIGNED_CALENDAR_KEY = 'caller.assignedCalendar'
 const UNASSIGNED = 'unassigned'
 /** Owners' choice of how the Teamwork calendars are split. */
-const TEAMWORK_VIEW_KEY = 'caller.teamworkView'
 /** Set once the Teamwork calendars made before 1.2.6 (which all reminded) were switched to "assigned only". */
 const TEAMWORK_NOTIFY_FIXED_KEY = 'caller.teamworkNotifyFixed'
 /** Calendar keys of the "by bidder" view: `bidder:<userId>` (or `bidder:unknown`). */
 const BIDDER_PREFIX = 'bidder:'
+/** Team calendars by caller: `caller:<userId>`, and `caller:unassigned`. */
+const CALLER_PREFIX = 'caller:'
 const UNASSIGNED_COLOR = '#94a3b8'
 type TeamworkCalendars = { slug: string; byCaller: Record<string, string> }
 /** Teamwork details of the member's own events: local event id → label and link. */
@@ -163,6 +164,11 @@ const BUSY_DEBOUNCE_MS = 5_000
 const NOT_SENT_KEY = 'caller.notSent'
 /** Local events go to Teamwork as one calendar, kept with the picks under this key. */
 const LOCAL_PICK = 'local'
+/** Picks of the added local calendars: `local:<id>`. */
+const LOCAL_PICK_PREFIX = 'local:'
+const isLocalPick = (key: string): boolean => key === LOCAL_PICK || key.startsWith(LOCAL_PICK_PREFIX)
+/** The pick a local event goes with: its local calendar's, or the built-in Local events'. */
+const localPickOf = (localCalendarId: string | null): string => (localCalendarId ? `${LOCAL_PICK_PREFIX}${localCalendarId}` : LOCAL_PICK)
 /** Local events sent: from this long ago, up to a year ahead. */
 const LOCAL_PAST_DAYS = 30
 const LOCAL_FUTURE_DAYS = 366
@@ -183,6 +189,11 @@ function isOwnerOf(membership: { roles?: string[]; isAdmin?: boolean }): boolean
 
 function canSetColors(permissions: string[]): boolean {
   return permissions.includes('members.manage') || permissions.includes('calendar.manage')
+}
+
+/** Teamwork's "Team view in the desktop app": the whole team's interviews (Team side). */
+function canSeeTeam(permissions: string[]): boolean {
+  return permissions.includes('interviews.appAll')
 }
 
 /** Another member's busy time from their app (start and end only). */
@@ -383,7 +394,11 @@ class CallerService {
   }
 
   private async sendColor(slug: string, rawKey: string, color: string): Promise<void> {
-    const key = rawKey.startsWith(BIDDER_PREFIX) ? rawKey.slice(BIDDER_PREFIX.length) : rawKey
+    const key = rawKey.startsWith(BIDDER_PREFIX)
+      ? rawKey.slice(BIDDER_PREFIX.length)
+      : rawKey.startsWith(CALLER_PREFIX)
+        ? rawKey.slice(CALLER_PREFIX.length)
+        : rawKey
     if (key === 'unknown') throw new CallerError('This calendar has no member to color.')
     try {
       if (key === UNASSIGNED) {
@@ -420,10 +435,17 @@ class CallerService {
     if (colors?.unassigned && /^#[0-9a-f]{6}$/i.test(colors.unassigned)) this.unassignedColor = colors.unassigned
     const can = canSetColors(ctx.membership.permissions)
     const owner = isOwnerOf(ctx.membership)
+    const team = canSeeTeam(ctx.membership.permissions)
     const c = this.connection()
-    if (c.workspaces.some((w) => w.slug === slug && (w.canSetColors !== can || Boolean(w.isOwner) !== owner))) {
-      this.saveConnection({ workspaces: c.workspaces.map((w) => (w.slug === slug ? { ...w, canSetColors: can, isOwner: owner } : w)) })
-      // Became or stopped being an owner: the by-bidder choice now applies, or no longer does.
+    if (
+      c.workspaces.some(
+        (w) => w.slug === slug && (w.canSetColors !== can || Boolean(w.isOwner) !== owner || Boolean(w.canSeeTeam) !== team)
+      )
+    ) {
+      this.saveConnection({
+        workspaces: c.workspaces.map((w) => (w.slug === slug ? { ...w, canSetColors: can, isOwner: owner, canSeeTeam: team } : w))
+      })
+      // Allowed or no longer allowed to see the team: the Team calendars come or go.
       if (this.interviewsById.size) this.rebuildTeamwork(slug)
     }
   }
@@ -1583,11 +1605,13 @@ class CallerService {
   }
 
   /**
-   * Writes the Teamwork calendars: every workspace interview, one calendar per
-   * caller (and one for unassigned ones), so whoever assigns sees when each
-   * caller is busy. An interview that came from one of the member's shared
-   * calendars or picked events also gets that event's details card (Mine shows
-   * that event, Team the Teamwork copy).
+   * Writes the Team calendars, two sets of every workspace interview (the
+   * sidebar shows one at a time): From, one calendar per member whose app it
+   * came from; and Caller, one per caller plus Unassigned, each interview in
+   * the color of the member it came from. An interview from one of the
+   * member's own calendars also gets that event's details card (Personal shows
+   * that event, Team the Teamwork copy). Members who may not see the team get
+   * no Team calendars, only "Assigned to me".
    */
   private rebuildTeamwork(slug: string): void {
     const shares = this.allShares()[slug] ?? {}
@@ -1604,13 +1628,24 @@ class CallerService {
       const name = m ? `${m.name} · ${m.role}` : fallback.name
       return { name: userId === myId ? `${name} (you)` : name, color: m?.color ?? fallback.color, mine: false, rows: [] }
     }
+    const callerById = new Map(this.callers.map((k) => [k.userId, k]))
+    const callerCalendar = (userId: string, fallback: { name: string; color?: string }) => {
+      const k = callerById.get(userId)
+      const name = k?.name ?? memberById.get(userId)?.name ?? fallback.name
+      const color = k?.color ?? memberById.get(userId)?.color ?? fallback.color ?? this.unassignedColor
+      return { name: userId === myId ? `${name} (you)` : name, color, mine: false, rows: [] }
+    }
+    const unassignedCalendar = () => ({ name: 'Unassigned', color: this.unassignedColor, mine: false, rows: [] })
     type Row = Parameters<typeof eventRepository.replaceCalendarEvents>[1][number]
     const groups = new Map<
       string,
       { name: string; color: string; mine: boolean; rows: Array<{ key: string; tag: CallerTag | null; row: Omit<Row, 'id'> }> }
     >()
+    type Entry = { key: string; tag: CallerTag | null; row: Omit<Row, 'id'> }
+    // Interview → its From calendar's key: the Caller calendar's copy is an alias of that one.
+    const fromKeyOf = new Map<string, string>()
     // Interviews from others' calendars assigned to the member: also on "Assigned to me" (Mine).
-    const assignedRows: Array<{ key: string; tag: CallerTag | null; row: Omit<Row, 'id'> }> = []
+    const assignedRows: Entry[] = []
     for (const i of this.interviewsById.values()) {
       if (i.event.status === 'cancelled') continue
       const own = this.ownEventOf(i, ownCalendars, ownPicks)
@@ -1633,7 +1668,7 @@ class CallerService {
         groups.set(key, group)
       }
       const meeting = i.event.meetingUrl ?? ''
-      group.rows.push({
+      const entry = {
         key: i.event.id,
         tag: this.tagOf(i),
         row: {
@@ -1647,19 +1682,39 @@ class CallerService {
           attendees: i.event.attendees,
           myResponse: null
         }
-      })
-      if (i.assignedToMe && !own) assignedRows.push(group.rows[group.rows.length - 1]!)
+      }
+      group.rows.push(entry)
+      fromKeyOf.set(i.event.id, key)
+      if (i.assignedToMe && !own) assignedRows.push(entry)
+      // By caller: on the calendar of whoever takes it (or Unassigned), colored by where it came from.
+      const caller = i.event.interview?.caller ?? i.event.assignees[0] ?? null
+      const callerKey = `${CALLER_PREFIX}${caller?.userId ?? UNASSIGNED}`
+      let callerGroup = groups.get(callerKey)
+      if (!callerGroup) {
+        callerGroup = caller ? callerCalendar(caller.userId, caller) : unassignedCalendar()
+        groups.set(callerKey, callerGroup)
+      }
+      callerGroup.rows.push({ ...entry, row: { ...entry.row, color: group.color } })
     }
-    // Every member of the workspace has a calendar, empty ones too.
+    // Every member of the workspace has a From calendar, and every caller a Caller one, empty ones too.
     for (const m of this.members) {
       const key = `${BIDDER_PREFIX}${m.userId}`
       if (!groups.has(key)) groups.set(key, memberGroup(m.userId, m))
     }
+    for (const k of this.callers) {
+      const key = `${CALLER_PREFIX}${k.userId}`
+      if (!groups.has(key)) groups.set(key, callerCalendar(k.userId, k))
+    }
+    if (!groups.has(`${CALLER_PREFIX}${UNASSIGNED}`)) groups.set(`${CALLER_PREFIX}${UNASSIGNED}`, unassignedCalendar())
+    // Not allowed to see the team: no Team calendars (the interviews here are theirs and assigned ones anyway).
+    if (!this.seesTeam(slug)) groups.clear()
     const calendarIds = this.teamworkCalendars(slug, groups)
     const avatars: Record<string, string> = {}
     for (const m of this.members) {
-      const id = calendarIds.get(`${BIDDER_PREFIX}${m.userId}`)
-      if (id && m.avatar) avatars[id] = m.avatar
+      for (const prefix of [BIDDER_PREFIX, CALLER_PREFIX]) {
+        const id = calendarIds.get(`${prefix}${m.userId}`)
+        if (id && m.avatar) avatars[id] = m.avatar
+      }
     }
     this.avatarsByCalendar = avatars
     for (const [key, group] of groups) {
@@ -1667,11 +1722,16 @@ class CallerService {
       for (const r of group.rows) {
         if (!r.tag) continue
         tags[makeEventId(calendarId, r.key)] = r.tag
-        eventIds[r.key] ??= makeEventId(calendarId, r.key)
+        // Opened from the Day board or a notification: the From calendar's copy (the Caller one's is the same).
+        if (key.startsWith(BIDDER_PREFIX)) eventIds[r.key] ??= makeEventId(calendarId, r.key)
+      }
+      const fromIdOf = (rowKey: string): string | null => {
+        const fromCalendar = calendarIds.get(fromKeyOf.get(rowKey) ?? '')
+        return key.startsWith(CALLER_PREFIX) && fromCalendar ? makeEventId(fromCalendar, rowKey) : null
       }
       eventRepository.replaceCalendarEvents(
         calendarId,
-        group.rows.map(({ key: rowKey, row }) => ({ ...row, id: makeEventId(calendarId, rowKey) }))
+        group.rows.map(({ key: rowKey, row }) => ({ ...row, id: makeEventId(calendarId, rowKey), aliasOf: fromIdOf(rowKey) }))
       )
       calendarRepository.setSyncSuccess(calendarId, null)
     }
@@ -1731,8 +1791,8 @@ class CallerService {
     const previous = stored?.slug === slug ? stored.byCaller : {}
     if (stored && stored.slug !== slug) for (const id of Object.values(stored.byCaller)) this.removeCalendar(id)
     for (const [key, group] of groups) {
-      // Members' calendars sit under the sidebar's Teamwork heading: just "Ann · Caller".
-      const name = (key.startsWith(BIDDER_PREFIX) ? group.name : `Teamwork · ${group.name}`).slice(0, 80)
+      // Members' and callers' calendars sit under the sidebar's Team heading: just "Ann · Caller", "Ann".
+      const name = (key.startsWith(BIDDER_PREFIX) || key.startsWith(CALLER_PREFIX) ? group.name : `Teamwork · ${group.name}`).slice(0, 80)
       const existing = previous[key] ? calendarRepository.get(previous[key]) : null
       if (existing) {
         // Colors are set on Teamwork (or from here, which saves there): the calendar follows.
@@ -2012,7 +2072,6 @@ Click to open it.`
         .map(({ id, kind, label, createdAt, interviewId }) => ({ id, kind, label, createdAt, interviewId })),
       cachedAt: this.liveUp ? null : this.cachedAt,
       updateRequired: this.updateRequired,
-      teamworkView: this.teamworkView(),
       overview: Boolean(c.overview && c.serverUrl && this.token())
     }
   }
@@ -2035,22 +2094,11 @@ Click to open it.`
     this.notifyChanged()
   }
 
-  /** How the Teamwork calendars are split: by bidder only for owners who chose it. */
-  private teamworkView(): TeamworkView {
-    const c = this.connection()
-    const owner = Boolean(c.workspaces.find((w) => w.slug === c.workspaceSlug)?.isOwner)
-    return owner && settingsRepository.getInternal<TeamworkView>(TEAMWORK_VIEW_KEY, 'callers') === 'bidders' ? 'bidders' : 'callers'
-  }
-
-  /** Owners: shows the Teamwork calendars by caller (and Unassigned) or by bidder. */
-  setTeamworkView(view: TeamworkView): CallerStatus {
-    const c = this.connection()
-    if (view === 'bidders' && !c.workspaces.find((w) => w.slug === c.workspaceSlug)?.isOwner) {
-      throw new CallerError('Only owners see the interviews by bidder.')
-    }
-    settingsRepository.setInternal(TEAMWORK_VIEW_KEY, view)
-    if (c.workspaceSlug && this.interviewsById.size) this.rebuildTeamwork(c.workspaceSlug)
-    return this.status()
+  /** Whether the member may see the whole team's interviews in this workspace (Team calendars). */
+  private seesTeam(slug: string): boolean {
+    const w = this.connection().workspaces.find((x) => x.slug === slug)
+    // Before the app knew the permission: as before, everyone.
+    return w?.canSeeTeam ?? true
   }
 
   async signIn(rawServerUrl: string, email: string, password: string): Promise<CallerStatus> {
@@ -2108,7 +2156,8 @@ Click to open it.`
         name: m.workspace.name,
         canShareAny: ctx.membership.permissions.includes('calendarSources.manage'),
         canSetColors: canSetColors(ctx.membership.permissions),
-        isOwner: isOwnerOf(ctx.membership)
+        isOwner: isOwnerOf(ctx.membership),
+        canSeeTeam: canSeeTeam(ctx.membership.permissions)
       })
     }
     if (workspaces.length === 0) throw new CallerError('This account is not a member of any workspace yet.')
@@ -2244,7 +2293,7 @@ Click to open it.`
     const calendars = calendarRepository.list()
     const byId = new Map(calendars.map((c) => [c.id, c]))
     for (const [key, pick] of Object.entries(this.allPicks()[slug] ?? {})) {
-      if (key === LOCAL_PICK) continue
+      if (isLocalPick(key)) continue
       await this.deleteConnection(slug, pick.connectionId)
       this.savePick(slug, key, null)
     }
@@ -2273,17 +2322,20 @@ Click to open it.`
       })
       added.push(calendar)
     }
-    const local = this.allPicks()[slug]?.[LOCAL_PICK]
-    if (off.has(LOCAL_PICK)) {
-      if (local) {
-        await this.deleteConnection(slug, local.connectionId)
-        this.savePick(slug, LOCAL_PICK, null)
-      }
-    } else if (!local) {
-      const name = `${this.connection().userName || 'Member'} · Local events`.slice(0, 80)
+    // Local calendars: the built-in Local events (unless turned off) and each added one shared with the team.
+    const wantedLocal = this.localCalendarsOf(slug).filter((l) => l.send)
+    for (const [key, pick] of Object.entries(this.allPicks()[slug] ?? {})) {
+      if (!isLocalPick(key) || wantedLocal.some((l) => l.key === key)) continue
+      // Turned off, made private or deleted: its upcoming interviews leave Teamwork.
+      await this.deleteConnection(slug, pick.connectionId)
+      this.savePick(slug, key, null)
+    }
+    for (const l of wantedLocal) {
+      if (this.allPicks()[slug]?.[l.key]) continue
+      const name = `${this.connection().userName || 'Member'} · ${l.name}`.slice(0, 80)
       const created = await this.request<ServerCalendar>(`/workspaces/${slug}/calendar/connections/shared`, { method: 'POST', body: { name } })
-      this.savePick(slug, LOCAL_PICK, { connectionId: created.id, profileName: '', eventIds: [], lastUploadAt: null, lastError: null })
-      void this.uploadPick(slug, LOCAL_PICK)
+      this.savePick(slug, l.key, { connectionId: created.id, profileName: '', eventIds: [], lastUploadAt: null, lastError: null })
+      void this.uploadPick(slug, l.key)
     }
     // Their uploads follow the sync (see the constructor).
     if (added.length) await this.syncLocal(added)
@@ -2320,16 +2372,46 @@ Click to open it.`
         send: !off.has(c.id) && !this.blockedReason(c),
         share: shares[c.id] ?? null
       }))
-    const local = this.allPicks()[slug]?.[LOCAL_PICK]
+    const picks = this.allPicks()[slug] ?? {}
     return {
       calendars,
-      local: {
-        send: !off.has(LOCAL_PICK),
-        eventCount: local ? local.eventIds.length : null,
-        lastUploadAt: local?.lastUploadAt ?? null,
-        lastError: local?.lastError ?? null
-      }
+      locals: this.localCalendarsOf(slug).map((l) => {
+        const pick = picks[l.key]
+        return {
+          id: l.id,
+          name: l.name,
+          color: l.color,
+          send: l.send,
+          eventCount: pick ? pick.eventIds.length : null,
+          lastUploadAt: pick?.lastUploadAt ?? null,
+          lastError: pick?.lastError ?? null
+        }
+      })
     }
+  }
+
+  /**
+   * The member's local calendars and whether each goes to Teamwork: the built-in
+   * Local events unless turned off here, an added one when shared with the team.
+   */
+  private localCalendarsOf(slug: string): Array<{ key: string; id: string; name: string; color: string; send: boolean }> {
+    const off = this.notSent(slug)
+    return [
+      { key: LOCAL_PICK, id: LOCAL_PICK, name: 'Local events', color: settingsRepository.get().localEventColor, send: !off.has(LOCAL_PICK) },
+      ...localCalendarRepository.list().map((c) => ({ key: localPickOf(c.id), id: c.id, name: c.name, color: c.color, send: c.shared }))
+    ]
+  }
+
+  /** A local calendar was added, changed or deleted: Teamwork follows (shared ones only). */
+  localCalendarsChanged(): void {
+    const slug = this.connection().workspaceSlug
+    if (!slug || !this.token()) return
+    void this.ensureShares(slug)
+      .then(() => {
+        // Events may have moved between local calendars: each shared one is sent again.
+        for (const key of Object.keys(this.allPicks()[slug] ?? {})) if (isLocalPick(key)) void this.uploadPick(slug, key)
+      })
+      .catch((err) => console.warn('[teamwork] local calendars not shared:', errorText(err)))
   }
 
   /** Sends a calendar (or LOCAL_PICK: the local events) to Teamwork again, as an interview each event. */
@@ -2344,6 +2426,13 @@ Click to open it.`
 
   private async setSent(id: string, on: boolean): Promise<CallerShares> {
     const slug = this.requireWorkspace()
+    // An added local calendar: shared with the team, or private (in every workspace).
+    if (localCalendarRepository.get(id)) {
+      localCalendarRepository.update(id, { shared: on })
+      for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.localCalendarsChanged)
+      await this.ensureShares(slug)
+      return this.listShares()
+    }
     if (id !== LOCAL_PICK) {
       const calendar = calendarRepository.get(id)
       if (!calendar) throw new CallerError('This calendar is gone')
@@ -2407,13 +2496,17 @@ Click to open it.`
           ? { name: c.name, ok: false, message: s.lastError }
           : { name: c.name, ok: true, message: `${s.eventCount ?? 0} events sent` }
       })
-    const local = slug ? this.allPicks()[slug]?.[LOCAL_PICK] : undefined
-    const pickResults = local
-      ? [
-          local.lastError
-            ? { name: 'Local events', ok: false, message: local.lastError }
-            : { name: 'Local events', ok: true, message: `${local.eventIds.length} ${local.eventIds.length === 1 ? 'event' : 'events'} sent` }
-        ]
+    const picks = (slug && this.allPicks()[slug]) || {}
+    const pickResults = slug
+      ? this.localCalendarsOf(slug).flatMap((l) => {
+          const pick = picks[l.key]
+          if (!pick) return []
+          return [
+            pick.lastError
+              ? { name: l.name, ok: false, message: pick.lastError }
+              : { name: l.name, ok: true, message: `${pick.eventIds.length} ${pick.eventIds.length === 1 ? 'event' : 'events'} sent` }
+          ]
+        })
       : []
     return [...calendarResults, ...pickResults]
   }
@@ -2448,7 +2541,11 @@ Click to open it.`
       profileId: null,
       // Sent to Teamwork: its calendar is, or (a local event) the local events are.
       calendarSharedWith: (
-        event?.isLocalEvent ? this.allPicks()[slug]?.[LOCAL_PICK] : event?.calendarId ? this.allShares()[slug]?.[event.calendarId] : null
+        event?.isLocalEvent
+          ? this.allPicks()[slug]?.[localPickOf(event.localCalendarId)]
+          : event?.calendarId
+            ? this.allShares()[slug]?.[event.calendarId]
+            : null
       )
         ? 'Teamwork'
         : null,
@@ -2536,7 +2633,7 @@ Click to open it.`
       for (const [slug, forWorkspace] of Object.entries(this.allPicks())) {
         for (const [profileId, pick] of Object.entries(forWorkspace)) {
           const affected =
-            profileId === LOCAL_PICK ||
+            isLocalPick(profileId) ||
             pick.eventIds.some((id) => {
               const event = eventRepository.get(id)
               return !event || event.isLocalEvent
@@ -2548,11 +2645,11 @@ Click to open it.`
     }, 1_000)
   }
 
-  /** The member's local events Teamwork gets: a month back to a year ahead. */
-  private localEvents(): CalendarEvent[] {
+  /** A local calendar's events Teamwork gets (`key`: its pick): a month back to a year ahead. */
+  private localEvents(key: string): CalendarEvent[] {
     const from = new Date(Date.now() - LOCAL_PAST_DAYS * DAY_MS).toISOString()
     const to = new Date(Date.now() + LOCAL_FUTURE_DAYS * DAY_MS).toISOString()
-    return eventRepository.listInRange(from, to).filter((e) => e.isLocalEvent)
+    return eventRepository.listInRange(from, to).filter((e) => e.isLocalEvent && localPickOf(e.localCalendarId) === key)
   }
 
   /** After a calendar synced: sends again every pick holding one of its events (or an event that left it). */
@@ -2586,12 +2683,16 @@ Click to open it.`
     const run = previous.then(async () => {
       const pick = this.allPicks()[slug]?.[profileId]
       if (!pick) return
-      const events =
-        profileId === LOCAL_PICK
-          ? this.localEvents()
-          : pick.eventIds.map((id) => eventRepository.get(id)).filter((e): e is CalendarEvent => Boolean(e))
+      const local = isLocalPick(profileId)
+      const events = local
+        ? this.localEvents(profileId)
+        : pick.eventIds.map((id) => eventRepository.get(id)).filter((e): e is CalendarEvent => Boolean(e))
       const kept = events.map((e) => e.id)
-      const ics = buildIcs(events, profileId === LOCAL_PICK ? 'Local events' : `Picked for ${pick.profileName}`)
+      const localName =
+        profileId === LOCAL_PICK
+          ? 'Local events'
+          : (localCalendarRepository.get(profileId.slice(LOCAL_PICK_PREFIX.length))?.name ?? 'Local calendar')
+      const ics = buildIcs(events, local ? localName : `Picked for ${pick.profileName}`)
       // The stamp line changes every time; the fingerprint ignores it.
       const hash = fingerprint(ics.replace(/^DTSTAMP:.*$/gm, ''))
       if (pick.lastHash === hash && !pick.lastError && kept.length === pick.eventIds.length && kept.every((id, n) => pick.eventIds[n] === id)) return

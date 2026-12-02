@@ -54,7 +54,9 @@ export const settingsRepository = {
   /** Drops ids of calendars that no longer exist from the hidden list. */
   pruneHiddenCalendars(existingIds: string[]): void {
     const hidden = this.get().hiddenCalendarIds
-    const kept = hidden.filter((id) => existingIds.includes(id))
+    // Local calendars are hidden the same way.
+    const local = new Set(getDb().prepare('SELECT id FROM local_calendars').pluck().all() as string[])
+    const kept = hidden.filter((id) => existingIds.includes(id) || local.has(id))
     if (kept.length !== hidden.length) this.update({ hiddenCalendarIds: kept })
   },
 

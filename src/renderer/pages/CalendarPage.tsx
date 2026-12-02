@@ -34,7 +34,7 @@ import { OverviewDayBoard } from '../components/OverviewDayBoard'
 import { AvailabilityDialog } from '../components/AvailabilityDialog'
 import { DEFAULT_EVENT_STATUSES, DEFAULT_IMPORTANT_COLOR, findStatus } from '@shared/eventStatus'
 import { clampHourHeight, DEFAULT_HOUR_HEIGHT, HOUR_HEIGHT_STEP } from '@shared/hourHeight'
-import { LOCAL_EVENTS_KEY, useAppStore, visibleCalendars as visibleIn, type EventCounts } from '../stores/appStore'
+import { eventColor, localKeyOf, useAppStore, visibleCalendars as visibleIn, type EventCounts } from '../stores/appStore'
 import { useNow } from '../hooks/useNow'
 import { DatePicker } from '../components/DatePicker'
 import { EventPreview, type EventPreviewData } from '../components/EventPreview'
@@ -74,7 +74,7 @@ export function CalendarPage() {
   const [viewType, setViewType] = useState(initialView)
   // Personal: this app's calendars, as always. Team: the Day view is Teamwork's board of the team's day.
   const { signedIn: teamworkSignedIn, overview } = useTeamworkSignedIn()
-  // The sidebar's Mine / Team switch: in the Day view, Team is the team's board.
+  // The sidebar's Personal / Team switch: in the Day view, Team is the team's board.
   const scope = useAppStore((s) => s.calendarScope)
   const setCalendarScope = useAppStore((s) => s.setCalendarScope)
   const pickMode = useCallback((next: 'personal' | 'team') => setCalendarScope(next === 'team' ? 'team' : 'mine'), [setCalendarScope])
@@ -110,10 +110,22 @@ export function CalendarPage() {
 
   // [calendarId, color] of enabled + visible calendars, as a string so that new but
   // equal arrays (after a sync or an unrelated settings change) don't trigger a refetch.
-  // Mine or Team (the sidebar's switch) and each calendar's own show/hide.
-  const shown = useMemo(() => visibleIn(calendars, settings, scope), [calendars, settings, scope])
-  const visibleKey = useMemo(() => JSON.stringify(shown.calendars.map((c) => [c.id, c.color])), [shown])
-  const visibleCalendars = useMemo(() => new Map<string, string>(JSON.parse(visibleKey)), [visibleKey])
+  // Personal or Team (the sidebar's switch, Team by caller or From) and each calendar's own show/hide.
+  const teamView = useAppStore((s) => s.teamView)
+  const localCalendars = useAppStore((s) => s.localCalendars)
+  const shown = useMemo(
+    () => visibleIn(calendars, settings, scope, teamView, localCalendars),
+    [calendars, settings, scope, teamView, localCalendars]
+  )
+  // Calendars, local calendars and the "Only one caller" coloring, as a string so equal values don't refetch.
+  const visibleKey = useMemo(
+    () => JSON.stringify([shown.calendars.map((c) => [c.id, c.color]), [...shown.locals], shown.colorByFrom]),
+    [shown]
+  )
+  const filters = useMemo(() => {
+    const [calendarColors, locals, colorByFrom] = JSON.parse(visibleKey) as [[string, string][], [string, string][], boolean]
+    return { calendars: new Map(calendarColors), locals: new Map(locals), colorByFrom }
+  }, [visibleKey])
 
   // Stripe color per status: events get a `status-<id>` class (ids and colors are
   // validated in main, so they are safe in CSS); the stripe itself is in index.css.
@@ -142,24 +154,21 @@ export function CalendarPage() {
     [timeZone, primaryLabel, secondaryZone, secondaryLabel]
   )
 
-  const showLocal = shown.showLocal
-  const localColor = settings?.localEventColor ?? '#10b981'
-
   usePeriodStats(period, eventsVersion, now)
 
   const calendarRef = useRef<FullCalendar>(null)
   const { hourHeight, wrapperRef } = useHourHeight(settings?.hourHeight ?? DEFAULT_HOUR_HEIGHT, calendarRef)
   const callerTags = useCallerTags()
   const eventContent = useMemo(() => eventContentRenderer(hourHeight, callerTags), [hourHeight, callerTags])
-  const filtersRef = useRef({ visibleCalendars, showLocal, localColor })
+  const filtersRef = useRef(filters)
   const mounted = useRef(false)
 
   useEffect(() => {
-    filtersRef.current = { visibleCalendars, showLocal, localColor }
+    filtersRef.current = filters
     // On mount FullCalendar fetches by itself.
     if (mounted.current) calendarRef.current?.getApi().refetchEvents()
     mounted.current = true
-  }, [eventsVersion, visibleCalendars, showLocal, localColor])
+  }, [eventsVersion, filters])
 
   // The highlighted event: the one whose details are open (the details card finds it by its ring).
   const highlightedId = selectedEventId
@@ -203,14 +212,10 @@ export function CalendarPage() {
       window.api.events
         .listInRange(info.start.toISOString(), info.end.toISOString())
         .then((events) => {
-          const { visibleCalendars, showLocal, localColor } = filtersRef.current
+          const shownNow = filtersRef.current
           success(
             events.flatMap((e): EventInput[] => {
-              const color = e.isLocalEvent
-                ? showLocal
-                  ? (e.color ?? localColor)
-                  : undefined
-                : visibleCalendars.get(e.calendarId ?? '')
+              const color = eventColor(e, shownNow)
               return color ? [toFullCalendarEvent(e, color)] : []
             })
           )
@@ -302,6 +307,7 @@ export function CalendarPage() {
         color: existing.color, // keep "default" as default, so it still follows Settings
         reminderMinutes: existing.reminderMinutes,
         recurrence: existing.recurrence,
+        localCalendarId: existing.localCalendarId,
         allDay: event.allDay,
         startTime: event.allDay ? zonedDateString(start) : start.toISOString(),
         // FullCalendar drops `end` when it equals the default duration.
@@ -573,7 +579,7 @@ function countEvents(events: CalendarEvent[], now: number): Record<string, Event
   const today = todayString()
   const counts: Record<string, EventCounts> = {}
   for (const e of events) {
-    const key = e.isLocalEvent ? LOCAL_EVENTS_KEY : (e.calendarId ?? '')
+    const key = e.isLocalEvent ? localKeyOf(e) : (e.calendarId ?? '')
     const c = (counts[key] ??= { total: 0, done: 0, scheduled: 0, statuses: {} })
     c.total++
     // All-day ends are exclusive dates: ended once that date has begun.
@@ -800,7 +806,9 @@ function useTeamworkSignedIn(): { signedIn: boolean; overview: boolean } {
         .then((s) => {
           if (!alive) return
           const overview = s.signedIn && s.overview
-          const signedIn = overview || (s.signedIn && Boolean(s.workspaceSlug))
+          // The team board only for members who may see the team's interviews.
+          const team = s.workspaces.find((w) => w.slug === s.workspaceSlug)?.canSeeTeam ?? true
+          const signedIn = overview || (s.signedIn && Boolean(s.workspaceSlug) && team)
           setState((prev) => (prev.signedIn === signedIn && prev.overview === overview ? prev : { signedIn, overview }))
         })
         .catch(() => undefined)

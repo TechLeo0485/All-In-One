@@ -4,14 +4,16 @@ import type {
   CalendarEvent,
   CalendarSource,
   CalendarSourceInput,
+  LocalCalendarRow,
   LocalEventInput,
   OpenEventRequest,
   ProtonAccount,
   ProtonAccountPatch,
   RecurrenceScope,
-  SyncStatus
+  SyncStatus,
+  TeamworkView
 } from '@shared/types'
-import { isAssignedSource, isTeamworkSource } from '@shared/sources'
+import { isAssignedSource, isTeamworkSource, teamCalendarSet } from '@shared/sources'
 import { setDisplayTimeZone } from '../utils/dates'
 import { errorMessage } from '../utils/errors'
 import { applyTheme } from '../utils/theme'
@@ -19,12 +21,15 @@ import { applyTheme } from '../utils/theme'
 export type View = 'calendar' | 'pipeline' | 'calendars' | 'caller' | 'connections' | 'settings'
 
 /**
- * What the calendar shows: Mine (this app's own calendars and local events) or
- * Team (the Teamwork calendars: callers, bidders, or an overview's groups; in
- * the Day view, the team's board). Each calendar's own show/hide applies on top.
+ * What the calendar shows: Personal ('mine': this app's own calendars, local
+ * calendars and "Assigned to me") or Team (the Team calendars, From or Caller,
+ * or an overview's groups; in the Day view, the team's board). Each calendar's
+ * own show/hide applies on top.
  */
 export type CalendarScope = 'mine' | 'team'
 const SCOPE_KEY = 'calendar.mode'
+/** Team calendars by caller (default) or by the app each interview came from ('bidders': From). */
+const TEAM_VIEW_KEY = 'calendar.teamView'
 
 function storedScope(): CalendarScope {
   try {
@@ -34,29 +39,107 @@ function storedScope(): CalendarScope {
   }
 }
 
-/** Whether the scope leaves this calendar out (only once there are Teamwork calendars to split from). */
-export function scopeHides(calendar: Pick<CalendarSource, 'sourceUrl'>, scope: CalendarScope, hasTeam: boolean): boolean {
+function storedTeamView(): TeamworkView {
+  try {
+    return localStorage.getItem(TEAM_VIEW_KEY) === 'bidders' ? 'bidders' : 'callers'
+  } catch {
+    return 'callers'
+  }
+}
+
+/**
+ * Whether the scope leaves this calendar out (only once there are Teamwork
+ * calendars to split from). Team shows one set of Team calendars: From or Caller.
+ */
+export function scopeHides(
+  calendar: Pick<CalendarSource, 'sourceUrl'>,
+  scope: CalendarScope,
+  hasTeam: boolean,
+  teamView: TeamworkView
+): boolean {
   if (!hasTeam) return false
-  // "Assigned to me" belongs with Mine; the Team side has those interviews on the caller calendars.
+  // "Assigned to me" belongs with Personal; the Team side has those interviews on the Team calendars.
   const team = isTeamworkSource(calendar.sourceUrl) && !isAssignedSource(calendar.sourceUrl)
-  return scope === 'mine' ? team : !team
+  if (scope === 'mine') return team
+  if (!team) return true
+  const set = teamCalendarSet(calendar.sourceUrl)
+  return set !== null && set !== teamView
+}
+
+/** Key of a local event's calendar: its local calendar's id, or LOCAL_EVENTS_KEY (the built-in Local events). */
+export function localKeyOf(event: Pick<CalendarEvent, 'localCalendarId'>): string {
+  return event.localCalendarId ?? LOCAL_EVENTS_KEY
+}
+
+/** The built-in Local events and the added local calendars, with their colors and visibility. */
+export function localCalendarList(
+  settings: AppSettings | null,
+  localCalendars: LocalCalendarRow[]
+): Array<{ key: string; name: string; color: string; visible: boolean; row: LocalCalendarRow | null }> {
+  const hidden = new Set(settings?.hiddenCalendarIds ?? [])
+  return [
+    {
+      key: LOCAL_EVENTS_KEY,
+      name: 'Local events',
+      color: settings?.localEventColor ?? '#10b981',
+      visible: settings?.showLocalEvents ?? true,
+      row: null
+    },
+    ...localCalendars.map((c) => ({ key: c.id, name: c.name, color: c.color, visible: !hidden.has(c.id), row: c }))
+  ]
 }
 
 /**
  * What the calendar, the sidebar and search show: enabled calendars that are
- * in the scope and not hidden, and whether local events are (Mine only).
+ * in the scope and not hidden; the local calendars shown (Personal only), key →
+ * color; and whether interviews take the color of where they came from (Team by
+ * caller with one caller shown: "Only").
  */
 export function visibleCalendars(
   calendars: CalendarSource[],
   settings: AppSettings | null,
-  scope: CalendarScope
-): { calendars: CalendarSource[]; showLocal: boolean } {
+  scope: CalendarScope,
+  teamView: TeamworkView,
+  localCalendars: LocalCalendarRow[]
+): { calendars: CalendarSource[]; locals: Map<string, string>; colorByFrom: boolean } {
   const hidden = new Set(settings?.hiddenCalendarIds ?? [])
-  const hasTeam = calendars.some((c) => c.enabled && isTeamworkSource(c.sourceUrl))
-  return {
-    calendars: calendars.filter((c) => c.enabled && !hidden.has(c.id) && !scopeHides(c, scope, hasTeam)),
-    showLocal: (settings?.showLocalEvents ?? true) && !(hasTeam && scope === 'team')
+  const hasTeam = calendars.some((c) => c.enabled && isTeamworkSource(c.sourceUrl) && !isAssignedSource(c.sourceUrl))
+  const shown = calendars.filter((c) => c.enabled && !hidden.has(c.id) && !scopeHides(c, scope, hasTeam, teamView))
+  const localsInView = !(hasTeam && scope === 'team')
+  const locals = new Map(
+    localsInView ? localCalendarList(settings, localCalendars).filter((l) => l.visible).map((l) => [l.key, l.color]) : []
+  )
+  const callerCalendars = shown.filter((c) => teamCalendarSet(c.sourceUrl) === 'callers')
+  return { calendars: shown, locals, colorByFrom: scope === 'team' && callerCalendars.length === 1 }
+}
+
+/** A local event's color (its own, or its local calendar's), whether or not it is shown. */
+export function useLocalEventColor(): (e: Pick<CalendarEvent, 'localCalendarId' | 'color'>) => string {
+  const settings = useAppStore((s) => s.settings)
+  const localCalendars = useAppStore((s) => s.localCalendars)
+  return (e) => {
+    const key = localKeyOf(e)
+    return e.color ?? localCalendarList(settings, localCalendars).find((l) => l.key === key)?.color ?? '#10b981'
   }
+}
+
+/** The name of a local event's calendar. */
+export function useLocalCalendarName(): (e: Pick<CalendarEvent, 'localCalendarId'>) => string {
+  const localCalendars = useAppStore((s) => s.localCalendars)
+  return (e) => (e.localCalendarId ? (localCalendars.find((c) => c.id === e.localCalendarId)?.name ?? 'Local calendar') : 'Local events')
+}
+
+/** An event's color in the calendar, or undefined when it isn't shown. */
+export function eventColor(
+  e: Pick<CalendarEvent, 'isLocalEvent' | 'localCalendarId' | 'calendarId' | 'color'>,
+  shown: { calendars: Map<string, string>; locals: Map<string, string>; colorByFrom: boolean }
+): string | undefined {
+  if (e.isLocalEvent) {
+    const color = shown.locals.get(localKeyOf(e))
+    return color ? (e.color ?? color) : undefined
+  }
+  const color = shown.calendars.get(e.calendarId ?? '')
+  return color && shown.colorByFrom && e.color ? e.color : color
 }
 
 /** Tab of the Help popup (opened from the logo, or after an update). */
@@ -148,6 +231,12 @@ interface AppState {
   helpTab: HelpTab | null
   calendarScope: CalendarScope
   setCalendarScope(scope: CalendarScope): void
+  /** Team calendars by caller, or From (by the app each interview came from). */
+  teamView: TeamworkView
+  setTeamView(view: TeamworkView): void
+  /** Local calendars besides the built-in Local events. */
+  localCalendars: LocalCalendarRow[]
+  loadLocalCalendars(): Promise<void>
   /** Shows exactly these calendars of `among` (the rest of `among` hidden); local events on or off. */
   showCalendars(among: string[], shown: string[], showLocal?: boolean): Promise<void>
 
@@ -236,15 +325,17 @@ export const useAppStore = create<AppState>((set, get) => {
     helpTab: null,
 
     async init() {
-      const [calendars, settings, syncStatus, protonAccounts] = await Promise.all([
+      const [calendars, settings, syncStatus, protonAccounts, localCalendars] = await Promise.all([
         window.api.calendars.list(),
         window.api.settings.get(),
         window.api.sync.status(),
-        window.api.proton.listAccounts()
+        window.api.proton.listAccounts(),
+        window.api.localCalendars.list()
       ])
       setDisplayTimeZone(settings.primaryTimeZone)
       applyTheme(settings.theme)
-      set({ calendars, settings, syncStatus, protonAccounts, ready: true })
+      set({ calendars, settings, syncStatus, protonAccounts, localCalendars, ready: true })
+      window.api.localCalendars.onChanged(() => void get().loadLocalCalendars())
     },
 
     setView: (view) => set({ view }),
@@ -337,6 +428,25 @@ export const useAppStore = create<AppState>((set, get) => {
         // Remembering the choice is a convenience only.
       }
       set({ calendarScope: scope })
+    },
+
+    teamView: storedTeamView(),
+    setTeamView(view) {
+      try {
+        localStorage.setItem(TEAM_VIEW_KEY, view)
+      } catch {
+        // Remembering the choice is a convenience only.
+      }
+      set({ teamView: view })
+    },
+
+    localCalendars: [],
+    async loadLocalCalendars() {
+      const localCalendars = await attempt(() => window.api.localCalendars.list())
+      if (localCalendars) {
+        set({ localCalendars })
+        get().refreshEvents()
+      }
     },
 
     async showCalendars(among, shown, showLocal) {

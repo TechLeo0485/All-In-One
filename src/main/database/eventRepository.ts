@@ -16,6 +16,7 @@ interface EventRow {
   all_day: number
   location: string
   is_local_event: number
+  local_calendar_id?: string | null
   color: string | null
   reminder_minutes: number | null
   attendees: string
@@ -34,8 +35,8 @@ interface EventRow {
 
 /** Events plus the status the user picked (if any), the Important mark and the repeat rule of local series. */
 const SELECT_EVENTS = `SELECT e.*, s.status, s.remind_at, s.remind_fired, i.event_id IS NOT NULL AS important, ls.rule AS series_rule FROM events e
-  LEFT JOIN event_statuses s ON s.event_id = e.id
-  LEFT JOIN event_important i ON i.event_id = e.id
+  LEFT JOIN event_statuses s ON s.event_id = COALESCE(e.alias_of, e.id)
+  LEFT JOIN event_important i ON i.event_id = COALESCE(e.alias_of, e.id)
   LEFT JOIN local_series ls ON ls.id = e.series_id`
 
 /** Event shape produced by the ICS parser, before it is stored. */
@@ -51,6 +52,10 @@ export interface SyncedEventData {
   attendees: EventAttendee[]
   /** The calendar owner's RSVP when they are a guest (see CalendarEvent.myResponse) */
   myResponse: AttendeeStatus | null
+  /** Team calendars by caller: the color of the member the interview came from. */
+  color?: string | null
+  /** A copy of an event on another calendar, whose status, Important mark and note it shares. */
+  aliasOf?: string | null
 }
 
 const RESPONSES: readonly string[] = ['accepted', 'declined', 'tentative', 'needs-action'] satisfies AttendeeStatus[]
@@ -85,6 +90,7 @@ function toEvent(row: EventRow): CalendarEvent {
     allDay: row.all_day === 1,
     location: row.location,
     isLocalEvent: row.is_local_event === 1,
+    localCalendarId: row.is_local_event === 1 ? (row.local_calendar_id ?? null) : null,
     color: row.color,
     reminderMinutes: row.reminder_minutes,
     attendees: parseAttendees(row.attendees),
@@ -168,9 +174,9 @@ export const eventRepository = {
         `SELECT e.*, n.content AS note, c.name AS calendar_name, s.status, s.remind_at, s.remind_fired,
                 i.event_id IS NOT NULL AS important, ls.rule AS series_rule
          FROM events e
-         LEFT JOIN notes n ON n.event_id = e.id
-         LEFT JOIN event_statuses s ON s.event_id = e.id
-         LEFT JOIN event_important i ON i.event_id = e.id
+         LEFT JOIN notes n ON n.event_id = COALESCE(e.alias_of, e.id)
+         LEFT JOIN event_statuses s ON s.event_id = COALESCE(e.alias_of, e.id)
+         LEFT JOIN event_important i ON i.event_id = COALESCE(e.alias_of, e.id)
          LEFT JOIN local_series ls ON ls.id = e.series_id
          LEFT JOIN calendars c ON c.id = e.calendar_id
          WHERE (e.is_local_event = 1 OR c.enabled = 1) AND ${clauses.join(' AND ')}
@@ -259,9 +265,19 @@ export const eventRepository = {
   /** Every event that has a status, newest first (Pipeline page). */
   listWithStatus(): CalendarEvent[] {
     const rows = getDb()
-      .prepare(`${SELECT_EVENTS} WHERE s.status IS NOT NULL ORDER BY e.start_time DESC`)
+      // A copy (alias) shares its original's status: listed once, as the original.
+      .prepare(`${SELECT_EVENTS} WHERE s.status IS NOT NULL AND e.alias_of IS NULL ORDER BY e.start_time DESC`)
       .all() as EventRow[]
     return rows.map(toEvent)
+  },
+
+  /**
+   * The event whose status, Important mark and note an event uses: itself, or for
+   * a copy on another Team calendar, the original.
+   */
+  canonicalId(id: string): string {
+    const row = getDb().prepare('SELECT alias_of FROM events WHERE id = ?').get(id) as { alias_of: string | null } | undefined
+    return row?.alias_of ?? id
   },
 
   /** Works for synced (read-only) events too: the status is the app's own data. */
@@ -329,14 +345,15 @@ export const eventRepository = {
     const db = getDb()
     const upsert = db.prepare(
       `INSERT INTO events (id, calendar_id, external_id, title, description, start_time, end_time,
-                           all_day, location, attendees, my_response, search_text, is_local_event, created_at)
+                           all_day, location, attendees, my_response, search_text, is_local_event, color, alias_of, created_at)
        VALUES (@id, @calendarId, @externalId, @title, @description, @startTime, @endTime,
-               @allDay, @location, @attendees, @myResponse, @searchText, 0, @createdAt)
+               @allDay, @location, @attendees, @myResponse, @searchText, 0, @color, @aliasOf, @createdAt)
        ON CONFLICT (id) DO UPDATE SET
          title = excluded.title, description = excluded.description,
          start_time = excluded.start_time, end_time = excluded.end_time,
          all_day = excluded.all_day, location = excluded.location, attendees = excluded.attendees,
-         my_response = excluded.my_response, search_text = excluded.search_text`
+         my_response = excluded.my_response, search_text = excluded.search_text, color = excluded.color,
+         alias_of = excluded.alias_of`
     )
     const now = new Date().toISOString()
 
@@ -346,7 +363,7 @@ export const eventRepository = {
       const keep = db.prepare('INSERT OR IGNORE INTO sync_keep (id) VALUES (?)')
 
       for (const e of events) {
-        upsert.run({ ...e, calendarId, allDay: e.allDay ? 1 : 0, attendees: JSON.stringify(e.attendees), searchText: eventSearchText(e), createdAt: now })
+        upsert.run({ ...e, color: e.color ?? null, aliasOf: e.aliasOf ?? null, calendarId, allDay: e.allDay ? 1 : 0, attendees: JSON.stringify(e.attendees), searchText: eventSearchText(e), createdAt: now })
         keep.run(e.id)
       }
       db.prepare('DELETE FROM events WHERE calendar_id = ? AND id NOT IN (SELECT id FROM sync_keep)').run(

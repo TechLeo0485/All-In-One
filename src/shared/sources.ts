@@ -92,3 +92,16 @@ export function hostOf(url: string): string | null {
     return null
   }
 }
+
+/**
+ * Which set of Team calendars a Teamwork calendar belongs to: 'bidders' (From:
+ * one per member whose app the interviews came from) or 'callers' (one per
+ * caller and Unassigned). Null for the others (Assigned to me, overview groups).
+ */
+export function teamCalendarSet(url: string): 'bidders' | 'callers' | null {
+  if (!isTeamworkSource(url) || isAssignedSource(url) || isOverviewSource(url)) return null
+  const key = url.slice(url.lastIndexOf('/') + 1)
+  if (key.startsWith('bidder:')) return 'bidders'
+  if (key.startsWith('caller:')) return 'callers'
+  return null
+}

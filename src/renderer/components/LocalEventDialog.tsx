@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import type { LocalEventInput, RecurrenceRule, RecurrenceScope } from '@shared/types'
+import type { LocalCalendarRow, LocalEventInput, RecurrenceRule, RecurrenceScope } from '@shared/types'
 import {
   isLastWeekdayOfMonth,
   matchPreset,
@@ -11,7 +11,7 @@ import {
   weekOfMonth,
   type RecurrencePreset
 } from '@shared/recurrence'
-import { useAppStore } from '../stores/appStore'
+import { localCalendarList, useAppStore } from '../stores/appStore'
 import {
   addDays,
   formatReminder,
@@ -41,8 +41,10 @@ interface FormState {
   end: string
   location: string
   description: string
-  /** null = follow the default color from Settings */
+  /** null = follow the color of its local calendar */
   color: string | null
+  /** null = the built-in Local events */
+  localCalendarId: string | null
   reminderMinutes: number | null
   repeat: 'none' | RecurrencePreset | 'custom'
   /** Used when repeat = 'custom' */
@@ -117,6 +119,8 @@ function initialState(input: Partial<LocalEventInput>): FormState {
     location: input.location ?? '',
     description: input.description ?? '',
     color: input.color ?? null,
+    // Editing keeps the event's calendar; a new one goes on the calendar used last.
+    localCalendarId: input.localCalendarId !== undefined ? input.localCalendarId : lastCalendar(),
     reminderMinutes: input.reminderMinutes ?? null,
     repeat: rule ? (matchPreset(rule, startDate) ?? 'custom') : 'none',
     custom: rule
@@ -126,6 +130,30 @@ function initialState(input: Partial<LocalEventInput>): FormState {
     endDate: rule?.end.type === 'until' ? rule.end.date : addDays(startDate, 30),
     endCount: rule?.end.type === 'count' ? rule.end.count : 10
   }
+}
+
+const LAST_CALENDAR_KEY = 'localEvent.lastCalendar'
+
+/** New events go on the local calendar used last (null: the built-in Local events). */
+function lastCalendar(): string | null {
+  try {
+    return localStorage.getItem(LAST_CALENDAR_KEY) || null
+  } catch {
+    return null
+  }
+}
+
+function rememberCalendar(id: string | null): void {
+  try {
+    localStorage.setItem(LAST_CALENDAR_KEY, id ?? '')
+  } catch {
+    // only a convenience
+  }
+}
+
+function calendarHint(row: LocalCalendarRow | null | undefined): string {
+  if (!row) return 'Local events go to Teamwork unless turned off on the Teamwork page.'
+  return row.shared ? 'Shared with the team: its events go to Teamwork as interviews.' : 'Only you: its events stay on this computer.'
 }
 
 function nextHalfHour(): Date {
@@ -140,7 +168,9 @@ export function LocalEventDialog() {
   const close = useAppStore((s) => s.closeEventEditor)
   const save = useAppStore((s) => s.saveLocalEvent)
   const askRecurrenceScope = useAppStore((s) => s.askRecurrenceScope)
-  const defaultColor = useAppStore((s) => s.settings?.localEventColor ?? '#10b981')
+  const settings = useAppStore((s) => s.settings)
+  const localCalendars = useAppStore((s) => s.localCalendars)
+  const calendarChoices = localCalendarList(settings, localCalendars)
 
   const [form, setForm] = useState<FormState>(() =>
     initialState(editor?.mode === 'edit' ? editor.event : (editor?.defaults ?? {}))
@@ -193,8 +223,11 @@ export function LocalEventDialog() {
       description: form.description,
       color: form.color,
       reminderMinutes: form.reminderMinutes,
-      recurrence
+      recurrence,
+      // A calendar deleted meanwhile: the built-in Local events.
+      localCalendarId: localCalendars.some((c) => c.id === form.localCalendarId) ? form.localCalendarId : null
     }
+    rememberCalendar(input.localCalendarId)
     setSaving(true)
     const ok = await save(input, scope)
     setSaving(false)
@@ -254,6 +287,23 @@ export function LocalEventDialog() {
 
         <RepeatFields form={form} update={update} />
 
+        {calendarChoices.length > 1 && (
+          <Field label="Calendar" hint={calendarHint(calendarChoices.find((c) => (c.row?.id ?? null) === form.localCalendarId)?.row)}>
+            <select
+              className={inputClass}
+              value={form.localCalendarId ?? ''}
+              onChange={(e) => update({ localCalendarId: e.target.value || null })}
+            >
+              {calendarChoices.map((c) => (
+                <option key={c.key} value={c.row?.id ?? ''}>
+                  {c.name}
+                  {c.row ? (c.row.shared ? ' (shared with the team)' : ' (only me)') : ''}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+
         <Field label="Location">
           <TextInput value={form.location} onChange={(e) => update({ location: e.target.value })} placeholder="Optional" />
         </Field>
@@ -283,7 +333,7 @@ export function LocalEventDialog() {
           </Field>
           <Field
             label="Color"
-            hint={form.color === null ? 'Follows the local event color in Settings, also when you change it later.' : undefined}
+            hint={form.color === null ? "Follows its calendar's color, also when you change it later." : undefined}
           >
             <div className="flex flex-wrap items-center gap-3">
               <button
@@ -293,7 +343,11 @@ export function LocalEventDialog() {
                   form.color === null ? 'border-slate-300 text-slate-100' : 'border-slate-700 text-slate-400 hover:border-slate-500'
                 }`}
               >
-                <ColorDot color={defaultColor} size={10} /> Default
+                <ColorDot
+                  color={calendarChoices.find((c) => (c.row?.id ?? null) === form.localCalendarId)?.color ?? '#10b981'}
+                  size={10}
+                />{' '}
+                Default
               </button>
               <ColorPicker value={form.color} onChange={(color) => update({ color })} />
             </div>

@@ -4,6 +4,7 @@ import { IPC } from '@shared/ipcChannels'
 import type { AppSettings } from '@shared/types'
 import { calendarRepository } from '../database/calendarRepository'
 import { eventRepository } from '../database/eventRepository'
+import { localCalendarRepository } from '../database/localCalendarRepository'
 import { localEventRepository } from '../database/localEventRepository'
 import { noteImageRepository } from '../database/noteImageRepository'
 import { noteRepository } from '../database/noteRepository'
@@ -82,6 +83,31 @@ export function registerIpcHandlers(hooks: HandlerHooks): void {
   })
   handle(IPC.calendarsPickIcsFile, (e) => fileSourceService.pickFile(BrowserWindow.fromWebContents(e.sender)))
 
+  // Local calendars (besides the built-in Local events). Shared ones go to Teamwork.
+  const localCalendarsChanged = (): void => {
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.localCalendarsChanged)
+    callerService.localCalendarsChanged()
+  }
+  handle(IPC.localCalendarsList, () => localCalendarRepository.list())
+  handle(IPC.localCalendarsCreate, (_e, input) => {
+    const created = localCalendarRepository.create(v.localCalendarInput(input))
+    localCalendarsChanged()
+    return created
+  })
+  handle(IPC.localCalendarsUpdate, (_e, id, patch) => {
+    const updated = localCalendarRepository.update(v.id(id), v.partialLocalCalendarInput(patch))
+    localCalendarsChanged()
+    return updated
+  })
+  handle(IPC.localCalendarsRemove, (_e, id) => {
+    const lid = v.id(id)
+    localCalendarRepository.remove(lid)
+    settingsRepository.update({ hiddenCalendarIds: settingsRepository.get().hiddenCalendarIds.filter((x) => x !== lid) })
+    localCalendarsChanged()
+    hooks.onEventsChanged()
+  })
+  handle(IPC.localCalendarsEventCount, (_e, id) => localCalendarRepository.eventCount(v.id(id)))
+
   // Events
   handle(IPC.eventsListInRange, (_e, start, end) => {
     const to = v.rangeBound(end, 'end')
@@ -108,9 +134,10 @@ export function registerIpcHandlers(hooks: HandlerHooks): void {
     callerService.localEventsChanged()
     return result
   })
+  // A Team calendar's copy of an interview keeps its status, Important mark and note on the original.
   handle(IPC.eventsSetStatus, (_e, id, status) => {
-    const eid = v.id(id)
-    if (!eventRepository.get(eid)) throw new Error('Event not found')
+    if (!eventRepository.get(v.id(id))) throw new Error('Event not found')
+    const eid = eventRepository.canonicalId(v.id(id))
     const statusId = v.eventStatusId(status)
     if (statusId !== null && !findStatus(settingsRepository.get().eventStatuses, statusId)) {
       throw new Error('Unknown status')
@@ -118,29 +145,35 @@ export function registerIpcHandlers(hooks: HandlerHooks): void {
     withEventsChanged(eventRepository.setStatus(eid, statusId))
   })
   handle(IPC.eventsSetImportant, (_e, id, important) => {
-    const eid = v.id(id)
-    if (!eventRepository.get(eid)) throw new Error('Event not found')
+    if (!eventRepository.get(v.id(id))) throw new Error('Event not found')
+    const eid = eventRepository.canonicalId(v.id(id))
     if (typeof important !== 'boolean') throw new Error('Invalid important flag')
     withEventsChanged(eventRepository.setImportant(eid, important))
   })
   handle(IPC.eventsSetFollowUpReminder, (_e, id, remindAt) => {
-    withEventsChanged(eventRepository.setFollowUpReminder(v.id(id), v.optionalTime(remindAt, 'Reminder time')))
+    withEventsChanged(
+      eventRepository.setFollowUpReminder(eventRepository.canonicalId(v.id(id)), v.optionalTime(remindAt, 'Reminder time'))
+    )
   })
   handle(IPC.eventsListWithStatus, () => eventRepository.listWithStatus())
 
   // Notes
-  handle(IPC.notesGet, (_e, eventId) => noteRepository.getForEvent(v.id(eventId, 'eventId')))
+  handle(IPC.notesGet, (_e, eventId) => noteRepository.getForEvent(eventRepository.canonicalId(v.id(eventId, 'eventId'))))
   handle(IPC.notesSave, (_e, eventId, content) => {
-    const eid = v.id(eventId, 'eventId')
-    if (!eventRepository.get(eid)) throw new Error('Event not found')
+    if (!eventRepository.get(v.id(eventId, 'eventId'))) throw new Error('Event not found')
+    const eid = eventRepository.canonicalId(v.id(eventId, 'eventId'))
     // Keep whitespace as typed: markdown is sensitive to it.
     if (typeof content !== 'string' || content.length > 1_000_000) throw new Error('Invalid note content')
     return noteRepository.save(eid, content)
   })
-  handle(IPC.notesRemove, (_e, eventId) => noteRepository.remove(v.id(eventId, 'eventId')))
+  handle(IPC.notesRemove, (_e, eventId) => noteRepository.remove(eventRepository.canonicalId(v.id(eventId, 'eventId'))))
   handle(IPC.notesPreviews, (_e, eventIds) => {
     if (!Array.isArray(eventIds) || eventIds.length > 5000) throw new Error('Invalid event list')
-    return noteRepository.previews(eventIds.map((x) => v.id(x, 'eventId')))
+    const ids = eventIds.map((x) => v.id(x, 'eventId'))
+    const canonical = ids.map((id) => eventRepository.canonicalId(id))
+    const previews = noteRepository.previews(canonical)
+    // Keyed by the ids asked for (a copy shows its original's note).
+    return Object.fromEntries(ids.flatMap((id, n) => (previews[canonical[n]!] ? [[id, previews[canonical[n]!]!]] : [])))
   })
   handle(IPC.notesAddImage, (_e, data, mimeType) => {
     if (!(data instanceof Uint8Array) || data.byteLength === 0) throw new Error('Invalid image')
@@ -270,10 +303,6 @@ export function registerIpcHandlers(hooks: HandlerHooks): void {
       v.str(to, 'To', { required: true, max: 40 })
     )
   )
-  handle(IPC.callerSetTeamworkView, (_e, view) => {
-    if (view !== 'callers' && view !== 'bidders') throw new Error('Pick callers or bidders.')
-    return callerService.setTeamworkView(view)
-  })
   handle(IPC.callerSetColor, (_e, calendarId, color) =>
     callerService.setColor(
       v.str(calendarId, 'Calendar', { required: true, max: 64 }),

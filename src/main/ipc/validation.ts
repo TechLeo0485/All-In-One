@@ -1,4 +1,5 @@
-import type { AppSettings, CalendarSourceInput, LocalEventInput, RecurrenceRule, RecurrenceScope } from '@shared/types'
+import type { AppSettings, CalendarSourceInput, LocalCalendarInput, LocalEventInput, RecurrenceRule, RecurrenceScope } from '@shared/types'
+import { localCalendarRepository } from '../database/localCalendarRepository'
 import { AUTO_SYNC_OPTIONS } from '@shared/sources'
 import { isValidShortcut } from '@shared/shortcut'
 import { MAX_STATUS_LABEL, MAX_STATUSES, normalizeStatuses, STATUS_ID_RE } from '@shared/eventStatus'
@@ -120,8 +121,35 @@ export function localEventInput(value: unknown): LocalEventInput {
     endTime,
     allDay,
     reminderMinutes,
-    recurrence: recurrenceRule(v.recurrence, allDay ? startTime : null)
+    recurrence: recurrenceRule(v.recurrence, allDay ? startTime : null),
+    localCalendarId: localCalendarId(v.localCalendarId)
   }
+}
+
+/** null/undefined/'' = the built-in Local events; otherwise an existing local calendar. */
+function localCalendarId(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null
+  const id = str(value, 'Local calendar', { required: true, max: 100 })
+  if (!localCalendarRepository.get(id)) fail('This local calendar is gone')
+  return id
+}
+
+export function localCalendarInput(value: unknown): LocalCalendarInput {
+  const v = (value ?? {}) as Record<string, unknown>
+  return {
+    name: str(v.name, 'Name', { required: true, max: 80 }),
+    color: color(v.color),
+    shared: Boolean(v.shared)
+  }
+}
+
+export function partialLocalCalendarInput(value: unknown): Partial<LocalCalendarInput> {
+  const v = (value ?? {}) as Record<string, unknown>
+  const out: Partial<LocalCalendarInput> = {}
+  if (v.name !== undefined) out.name = str(v.name, 'Name', { required: true, max: 80 })
+  if (v.color !== undefined) out.color = color(v.color)
+  if (v.shared !== undefined) out.shared = Boolean(v.shared)
+  return out
 }
 
 /** null/undefined = does not repeat. `startDate` (all-day events) checks the end date. */

@@ -9,6 +9,14 @@ How to use this file:
 - Write for users: what they can now do, or what works better. Not file names or code.
 -->
 
+## 1.2.12
+- **Personal | Team.** Personal (was Mine) shows your own calendars, your local calendars and **Teamwork · Assigned to me**. Team shows the whole team's interviews, in two ways:
+  - **Caller** (the default): one calendar per caller and **Unassigned**, with how many calls each has. **Only** on a caller shows just their interviews, each in the color of the member whose app it came from.
+  - **From**: one calendar per member, with every interview that came from their app and who takes it.
+- Who sees Team is a Teamwork permission (**Team view in the desktop app**), on for everyone unless the admin turns it off. Without it, only Personal shows.
+- **More local calendars.** Add them under **Local calendars** (Add) in the sidebar: each is either **shared with the team** (its events go to Teamwork as interviews) or **only me** (its events stay on this computer). Pick the calendar when you create an event; edit, recolor or delete a calendar from its row.
+- A status, Important mark or note on a team interview is the same in Caller and From.
+
 ## 1.2.11
 - **Team** shows all of your interviews again on your team calendar (1.2.10 left out the ones from your own calendars). **Mine** shows your own calendars and **Teamwork · Assigned to me** (only interviews from other members' calendars).
 - Turning a calendar (or Local events) off on the Teamwork page deletes its upcoming interviews from Teamwork, as deleting an event does. Interviews left behind by calendars turned off earlier are removed too, so nothing shows twice.

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type DragEvent } from 'react'
 import type { CalendarEvent } from '@shared/types'
 import { DEFAULT_EVENT_STATUSES, FOLLOW_UP_ID } from '@shared/eventStatus'
-import { useAppStore } from '../stores/appStore'
+import { useAppStore, useLocalCalendarName, useLocalEventColor } from '../stores/appStore'
 import { useNow } from '../hooks/useNow'
 import { addDays, formatInDisplayZone, parseDateString, toDateString, todayString } from '../utils/dates'
 import { errorMessage } from '../utils/errors'
@@ -115,6 +115,7 @@ interface Data {
 export function PipelinePage() {
   const settings = useAppStore((s) => s.settings)
   const calendars = useAppStore((s) => s.calendars)
+  const localCalendars = useAppStore((s) => s.localCalendars)
   const eventsVersion = useAppStore((s) => s.eventsVersion)
   const selectedEventId = useAppStore((s) => s.selectedEventId)
   const selectEvent = useAppStore((s) => s.selectEvent)
@@ -147,7 +148,8 @@ export function PipelinePage() {
 
   const statuses = useMemo(() => (settings?.eventStatuses ?? DEFAULT_EVENT_STATUSES).filter((s) => s.pinned), [settings])
   const setView = useAppStore((s) => s.setView)
-  const localColor = settings?.localEventColor ?? '#10b981'
+  const localColorOf = useLocalEventColor()
+  const localName = useLocalCalendarName()
 
   const cards = useMemo(() => {
     if (!data) return null
@@ -159,8 +161,8 @@ export function PipelinePage() {
       return {
         event,
         company: companyOf(event),
-        calendarName: calendar?.name ?? 'Local event',
-        color: event.isLocalEvent ? (event.color ?? localColor) : (calendar?.color ?? '#64748b'),
+        calendarName: calendar?.name ?? localName(event),
+        color: event.isLocalEvent ? localColorOf(event) : (calendar?.color ?? '#64748b'),
         note: data.notes[event.id],
         round: null
       }
@@ -175,7 +177,7 @@ export function PipelinePage() {
       group.forEach((card, i) => (card.round = { index: i + 1, of: group.length }))
     }
     return all
-  }, [data, calendars, localColor])
+  }, [data, calendars, settings, localCalendars])
 
   const today = todayString()
   const range = periodRange(period, anchor || today, customRange)

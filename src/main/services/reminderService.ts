@@ -115,8 +115,8 @@ class ReminderService {
     const events = eventRepository.listInRange(new Date(now - 86_400_000).toISOString(), new Date(now + withinMs).toISOString())
     let best: UpcomingEvent | null = null
     for (const event of events) {
-      if (event.isLocalEvent ? !settings.showLocalEvents : !calendars.get(event.calendarId ?? '')?.enabled) continue
-      if (event.calendarId && hidden.has(event.calendarId)) continue
+      if (event.isLocalEvent ? !settings.showLocalEvents && !event.localCalendarId : !calendars.get(event.calendarId ?? '')?.enabled) continue
+      if (hidden.has(event.calendarId ?? event.localCalendarId ?? '')) continue
       if (event.allDay) continue // the tray shows timed events only
       const start = parseStart(event)
       if (start < now || start > now + withinMs) continue
