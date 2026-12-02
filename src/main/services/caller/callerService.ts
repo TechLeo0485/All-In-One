@@ -1764,7 +1764,7 @@ class CallerService {
       }) ?? null
     }
     const localCalendarId = ownCalendars.get(source.connectionId)
-    if (!localCalendarId) return null
+    if (!localCalendarId) return this.formerOwnEventOf(i)
     // A single event's id is its UID; a repeating one's "UID::<original time>": match the UID and the time.
     const single = eventRepository.get(makeEventId(localCalendarId, source.uid))
     if (single) return single.id
@@ -1774,6 +1774,28 @@ class CallerService {
       near.find(
         (e) => e.calendarId === localCalendarId && e.externalId?.startsWith(`${source.uid}::`) && Date.parse(e.startTime) === start
       )?.id ?? null
+    )
+  }
+
+  /**
+   * An interview the member brought in from a calendar (or local events) no
+   * longer sent to Teamwork: Teamwork keeps the past ones, and the upcoming ones
+   * until it has deleted them. Still the member's own event here, so it isn't
+   * shown a second time ("Assigned to me").
+   */
+  private formerOwnEventOf(i: AppInterview): string | null {
+    const source = i.source
+    if (!source || !i.bidder || i.bidder.userId !== this.connection().userId) return null
+    const start = Date.parse(i.event.start)
+    const team = new Set(calendarRepository.list().filter((c) => isTeamworkSource(c.sourceUrl)).map((c) => c.id))
+    const near = eventRepository.listInRange(new Date(start - DAY_MS).toISOString(), new Date(start + DAY_MS).toISOString())
+    return (
+      near.find((e) => {
+        if (e.calendarId && team.has(e.calendarId)) return false
+        // Local events are sent with their own id when they have no external one.
+        if ((e.externalId || e.id) === source.uid) return true
+        return Boolean(e.externalId?.startsWith(`${source.uid}::`)) && Date.parse(e.startTime) === start
+      })?.id ?? null
     )
   }
 
@@ -2402,14 +2424,27 @@ Click to open it.`
     ]
   }
 
+  /**
+   * A calendar stopped going to Teamwork, which deleted its upcoming interviews:
+   * they leave this app now, not only once the live update arrives (or, offline,
+   * on the next reconnect).
+   */
+  private async reloadAfterUnshare(slug: string): Promise<void> {
+    await this.refreshInterviews(slug).catch((err) => console.warn('[teamwork] reload after turning off failed:', errorText(err)))
+  }
+
   /** A local calendar was added, changed or deleted: Teamwork follows (shared ones only). */
   localCalendarsChanged(): void {
     const slug = this.connection().workspaceSlug
     if (!slug || !this.token()) return
+    const before = new Set(Object.keys(this.allPicks()[slug] ?? {}))
     void this.ensureShares(slug)
-      .then(() => {
+      .then(async () => {
+        const now = Object.keys(this.allPicks()[slug] ?? {})
         // Events may have moved between local calendars: each shared one is sent again.
-        for (const key of Object.keys(this.allPicks()[slug] ?? {})) if (isLocalPick(key)) void this.uploadPick(slug, key)
+        for (const key of now) if (isLocalPick(key)) void this.uploadPick(slug, key)
+        // One stopped going to Teamwork (made private or deleted): its interviews leave here too.
+        if ([...before].some((key) => !now.includes(key))) await this.reloadAfterUnshare(slug)
       })
       .catch((err) => console.warn('[teamwork] local calendars not shared:', errorText(err)))
   }
@@ -2431,6 +2466,7 @@ Click to open it.`
       localCalendarRepository.update(id, { shared: on })
       for (const win of BrowserWindow.getAllWindows()) win.webContents.send(IPC.localCalendarsChanged)
       await this.ensureShares(slug)
+      if (!on) await this.reloadAfterUnshare(slug)
       return this.listShares()
     }
     if (id !== LOCAL_PICK) {
@@ -2443,6 +2479,7 @@ Click to open it.`
     else off.add(id)
     this.saveNotSent(slug, off)
     await this.ensureShares(slug)
+    if (!on) await this.reloadAfterUnshare(slug)
     return this.listShares()
   }
 

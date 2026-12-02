@@ -9,6 +9,9 @@ How to use this file:
 - Write for users: what they can now do, or what works better. Not file names or code.
 -->
 
+## 1.2.13
+- Turning a calendar off for Teamwork (or making a local calendar private, or deleting it) no longer shows its interviews twice: the upcoming ones leave right away, and the past ones Teamwork keeps show only as your own event.
+
 ## 1.2.12
 - **Personal | Team.** Personal (was Mine) shows your own calendars, your local calendars and **Teamwork · Assigned to me**. Team shows the whole team's interviews, in two ways:
   - **Caller** (the default): one calendar per caller and **Unassigned**, with how many calls each has. **Only** on a caller shows just their interviews, each in the color of the member whose app it came from.
