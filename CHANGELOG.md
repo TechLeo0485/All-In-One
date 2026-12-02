@@ -10,7 +10,12 @@ How to use this file:
 -->
 
 ## 1.2.13
-- Turning a calendar off for Teamwork (or making a local calendar private, or deleting it) no longer shows its interviews twice: the upcoming ones leave right away, and the past ones Teamwork keeps show only as your own event.
+- Teamwork holds what you share: turning a calendar off for Teamwork (or making a local calendar private, or deleting it) removes all of its interviews there, past ones too, and they no longer show twice here.
+- Interviews assigned to you from someone else's calendar remind you and open from notifications again, also without the Team view.
+- A status, Important mark or note on an interview is the same under **Assigned to me** and on the Team calendars (ones set on Assigned to me before move over).
+- A new local event no longer shows twice for a moment while Teamwork takes it in.
+- A Google (or other) link or a Proton calendar that suddenly comes back with no events no longer empties the calendar, here or on Teamwork: the last events are kept, with a warning, unless it is still empty on a sync 30 minutes later or more.
+- Proton calendars go to Teamwork by the account's label (**Work**, or **Work · Interviews** when the account has several calendars), instead of all being **My calendar**. Calendars already sent are renamed there too, and renaming a calendar or Proton account here renames it on Teamwork.
 
 ## 1.2.12
 - **Personal | Team.** Personal (was Mine) shows your own calendars, your local calendars and **Teamwork · Assigned to me**. Team shows the whole team's interviews, in two ways:

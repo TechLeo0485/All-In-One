@@ -71,6 +71,7 @@ export function registerIpcHandlers(hooks: HandlerHooks): void {
       throw new Error('The source of a Proton account calendar is managed automatically')
     }
     const calendar = calendarRepository.update(v.id(id), patch)
+    if (before && patch.name !== undefined && patch.name !== before.name) callerService.calendarsRenamed()
     const urlChanged = before && patch.sourceUrl !== undefined && patch.sourceUrl !== before.sourceUrl
     // Choosing a new source (e.g. "Update from file") is an explicit request to read it.
     if (calendar.enabled && urlChanged) void syncService.syncOne(calendar.id, { force: true })
@@ -226,12 +227,15 @@ export function registerIpcHandlers(hooks: HandlerHooks): void {
   const accountLabel = (value: unknown): string => v.str(value, 'Account name', { required: true, max: 100 })
   handle(IPC.protonListAccounts, () => protonAccountService.list())
   handle(IPC.protonAddAccount, (_e, label) => protonAccountService.add(accountLabel(label)))
-  handle(IPC.protonUpdateAccount, (_e, id, patch) => {
+  handle(IPC.protonUpdateAccount, async (_e, id, patch) => {
     const p = (patch ?? {}) as Record<string, unknown>
-    return protonAccountService.update(v.id(id), {
+    const account = await protonAccountService.update(v.id(id), {
       label: p.label === undefined ? undefined : accountLabel(p.label),
       email: p.email === undefined ? undefined : v.protonEmail(p.email)
     })
+    // Its calendars go to Teamwork by the account's label.
+    if (p.label !== undefined) callerService.calendarsRenamed()
+    return account
   })
   handle(IPC.protonRemoveAccount, async (_e, id) => {
     await protonAccountService.remove(v.id(id))

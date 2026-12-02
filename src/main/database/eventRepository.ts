@@ -272,6 +272,28 @@ export const eventRepository = {
   },
 
   /**
+   * Status, Important mark and note made on an event before it became a copy
+   * (alias): moved to the original unless it has its own; the copy's are then
+   * dropped, so no follow-up reminder fires for it.
+   */
+  foldAliasMarks(): void {
+    const db = getDb()
+    const aliased = `SELECT id FROM events WHERE alias_of IS NOT NULL`
+    if (!db.prepare(`SELECT 1 FROM event_statuses WHERE event_id IN (${aliased}) UNION ALL SELECT 1 FROM event_important WHERE event_id IN (${aliased}) UNION ALL SELECT 1 FROM notes WHERE event_id IN (${aliased}) LIMIT 1`).get()) {
+      return
+    }
+    db.transaction(() => {
+      for (const table of ['event_statuses', 'event_important', 'notes']) {
+        db.prepare(
+          `UPDATE OR IGNORE ${table} SET event_id = (SELECT alias_of FROM events WHERE events.id = ${table}.event_id)
+           WHERE event_id IN (${aliased})`
+        ).run()
+        db.prepare(`DELETE FROM ${table} WHERE event_id IN (${aliased})`).run()
+      }
+    })()
+  },
+
+  /**
    * The event whose status, Important mark and note an event uses: itself, or for
    * a copy on another Team calendar, the original.
    */

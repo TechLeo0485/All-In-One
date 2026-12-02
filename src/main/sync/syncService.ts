@@ -8,9 +8,11 @@ import { hostOf, isAutoSyncSource, isFileSource, isGoogleCalendarUrl, isTeamwork
 import { accountRepository } from '../database/accountRepository'
 import { calendarRepository } from '../database/calendarRepository'
 import { eventRepository } from '../database/eventRepository'
+import { settingsRepository } from '../database/settingsRepository'
 import { fileSourcePath } from '../services/fileSourceService'
 import { downloadText, RateLimitedError } from './download'
 import { hostBackoff, hostPacing } from './hostBackoff'
+import { acceptEmpty, EMPTY_HELD_WARNING, FIRST_EMPTY_KEY } from './emptyFeed'
 import { parseIcs } from './icsParser'
 
 const MAX_FILE_BYTES = 50 * 1024 * 1024
@@ -33,6 +35,18 @@ const GOOGLE_RANDOM_GAP_MS = 30_000
 const MIN_REFETCH_MS = 60_000
 /** Cap on a downloaded feed, so a broken or hostile link cannot exhaust memory. */
 const MAX_FEED_BYTES = 50 * 1024 * 1024
+function firstEmptyTimes(): Record<string, number> {
+  return settingsRepository.getInternal<Record<string, number>>(FIRST_EMPTY_KEY, {})
+}
+
+function setFirstEmpty(calendarId: string, at: number | null): void {
+  const all = firstEmptyTimes()
+  if (at === null) {
+    if (!(calendarId in all)) return
+    delete all[calendarId]
+  } else all[calendarId] = at
+  settingsRepository.setInternal(FIRST_EMPTY_KEY, all)
+}
 
 type StatusListener = (status: SyncStatus) => void
 /** Told about every calendar that synced successfully, with the ICS text it read. */
@@ -202,6 +216,20 @@ class SyncService {
         : { text: await fetchIcs(calendar.sourceUrl), modifiedAt: undefined }
       const ownerEmail = calendar.accountId ? accountRepository.get(calendar.accountId)?.email : undefined
       const events = parseIcs(calendar.id, text, { sourceUrl: calendar.sourceUrl, ownerEmail })
+      // A web link or Proton export that suddenly has no events: kept as it was (not sent to Teamwork
+      // either) until confirmed. Files the member picks themselves are taken as they are.
+      if ((host || calendar.accountId) && events.length === 0) {
+        const previous = eventRepository.listByCalendar(calendar.id).length
+        const firstEmptyAt = firstEmptyTimes()[calendar.id] ?? null
+        if (!acceptEmpty(previous, firstEmptyAt, Date.now())) {
+          if (firstEmptyAt === null) setFirstEmpty(calendar.id, Date.now())
+          calendarRepository.setSyncSuccess(calendar.id, EMPTY_HELD_WARNING)
+          if (host) hostBackoff.recordSuccess(host)
+          console.warn(`[sync] ${calendar.name}: no events came back; the last ${previous} are kept for now`)
+          return { calendarId: calendar.id, ok: true, eventCount: previous, sourceModifiedAt: modifiedAt }
+        }
+      }
+      setFirstEmpty(calendar.id, null)
       eventRepository.replaceCalendarEvents(calendar.id, events)
       calendarRepository.setSyncSuccess(calendar.id, this.warnings.get(calendar.id) ?? null)
       if (host) hostBackoff.recordSuccess(host)

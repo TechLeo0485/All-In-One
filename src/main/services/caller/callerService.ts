@@ -88,6 +88,8 @@ interface StoredShare {
   eventCount: number | null
   /** Fingerprint of the last file sent: an unchanged calendar isn't sent again. */
   lastHash?: string | null
+  /** The name it has on Teamwork (renamed there when it changes here). */
+  name?: string
 }
 
 type SharesByWorkspace = Record<string, Record<string, StoredShare>>
@@ -331,6 +333,20 @@ function sourceLabel(calendar: CalendarSource): string {
   }
   if (isFileSource(calendar.sourceUrl)) return 'File'
   return hostOf(calendar.sourceUrl) ?? 'Link'
+}
+
+/**
+ * A calendar's name on Teamwork: a Proton calendar goes by its account's label
+ * (every Proton account's first calendar is "My calendar"), with the calendar's
+ * own name when the account has several; others by their name.
+ */
+function teamworkName(calendar: CalendarSource): string {
+  const name = calendar.name.trim() || 'Calendar'
+  if (!calendar.accountId) return name.slice(0, 80)
+  const label = accountRepository.get(calendar.accountId)?.label.trim()
+  if (!label) return name.slice(0, 80)
+  const single = calendarRepository.list().filter((c) => c.accountId === calendar.accountId).length <= 1
+  return (single || name === label ? label : `${label} · ${name}`).slice(0, 80)
 }
 
 class CallerService {
@@ -1738,12 +1754,23 @@ class CallerService {
     // Mine: "Teamwork · Assigned to me", in the member's caller color (no reminders of its own:
     // assigned interviews remind through assignedEventIds).
     const assignedId = this.assignedCalendar(slug)
-    for (const r of assignedRows) if (r.tag) tags[makeEventId(assignedId, r.key)] = r.tag
+    // The same interview as on the From calendar (its status, Important mark and note are that
+    // one's); without Team calendars, this copy is the one reminders and notifications open.
+    const fromIdOf = (rowKey: string): string | null => {
+      const fromCalendar = calendarIds.get(fromKeyOf.get(rowKey) ?? '')
+      return fromCalendar ? makeEventId(fromCalendar, rowKey) : null
+    }
+    for (const r of assignedRows) {
+      if (r.tag) tags[makeEventId(assignedId, r.key)] = r.tag
+      eventIds[r.key] ??= makeEventId(assignedId, r.key)
+    }
     eventRepository.replaceCalendarEvents(
       assignedId,
-      assignedRows.map(({ key: rowKey, row }) => ({ ...row, id: makeEventId(assignedId, rowKey) }))
+      assignedRows.map(({ key: rowKey, row }) => ({ ...row, id: makeEventId(assignedId, rowKey), aliasOf: fromIdOf(rowKey) }))
     )
     calendarRepository.setSyncSuccess(assignedId, null)
+    // Marks made on a copy before it was one (e.g. a status on "Assigned to me") move to the original.
+    eventRepository.foldAliasMarks()
     settingsRepository.setInternal(ANNOTATIONS_KEY, annotations)
     this.tagsByEvent = tags
     this.eventIdByInterview = eventIds
@@ -1758,10 +1785,13 @@ class CallerService {
     const pickIds = ownPicks.get(source.connectionId)
     if (pickIds) {
       // Sent with its external id as the UID, or its own id when it has none (a local event).
-      return pickIds.find((id) => {
-        const e = eventRepository.get(id)
-        return Boolean(e) && (e!.externalId || e!.id) === source.uid
-      }) ?? null
+      // Just made: Teamwork may answer before the app noted what it sent, so look it up by UID too.
+      return (
+        pickIds.find((id) => {
+          const e = eventRepository.get(id)
+          return Boolean(e) && (e!.externalId || e!.id) === source.uid
+        }) ?? this.formerOwnEventOf(i)
+      )
     }
     const localCalendarId = ownCalendars.get(source.connectionId)
     if (!localCalendarId) return this.formerOwnEventOf(i)
@@ -1773,15 +1803,15 @@ class CallerService {
     return (
       near.find(
         (e) => e.calendarId === localCalendarId && e.externalId?.startsWith(`${source.uid}::`) && Date.parse(e.startTime) === start
-      )?.id ?? null
+      )?.id ?? this.formerOwnEventOf(i)
     )
   }
 
   /**
-   * An interview the member brought in from a calendar (or local events) no
-   * longer sent to Teamwork: Teamwork keeps the past ones, and the upcoming ones
-   * until it has deleted them. Still the member's own event here, so it isn't
-   * shown a second time ("Assigned to me").
+   * The member's own event behind an interview they brought in, found by its
+   * UID: for a calendar no longer sent (until Teamwork has deleted its
+   * interviews), or one whose sent events aren't noted yet. So it isn't shown a
+   * second time ("Assigned to me").
    */
   private formerOwnEventOf(i: AppInterview): string | null {
     const source = i.source
@@ -2329,10 +2359,25 @@ Click to open it.`
     }
     const added: CalendarSource[] = []
     for (const calendar of calendars) {
-      if (this.allShares()[slug]?.[calendar.id] || !this.wantsSent(slug, calendar)) continue
+      const existing = this.allShares()[slug]?.[calendar.id]
+      if (existing) {
+        // Its name here changed (or it went by "My calendar"): renamed on Teamwork.
+        const name = teamworkName(calendar)
+        if (existing.name !== name) {
+          await this.request(`/workspaces/${slug}/calendar/connections/${existing.connectionId}`, { method: 'PATCH', body: { name } })
+            .then(() => {
+              const current = this.allShares()[slug]?.[calendar.id]
+              if (current) this.saveShare(slug, calendar.id, { ...current, name })
+            })
+            .catch((err) => console.warn('[teamwork] calendar not renamed:', errorText(err)))
+        }
+        continue
+      }
+      if (!this.wantsSent(slug, calendar)) continue
+      const name = teamworkName(calendar)
       const server = await this.request<ServerCalendar>(`/workspaces/${slug}/calendar/connections/shared`, {
         method: 'POST',
-        body: { name: calendar.name.slice(0, 80) || 'Calendar' }
+        body: { name }
       })
       this.saveShare(slug, calendar.id, {
         connectionId: server.id,
@@ -2340,7 +2385,8 @@ Click to open it.`
         profileName: '',
         lastUploadAt: null,
         lastError: null,
-        eventCount: null
+        eventCount: null,
+        name
       })
       added.push(calendar)
     }
@@ -2387,7 +2433,7 @@ Click to open it.`
       .filter((c) => !isTeamworkSource(c.sourceUrl))
       .map((c) => ({
         localCalendarId: c.id,
-        name: c.name,
+        name: teamworkName(c),
         color: c.color,
         source: sourceLabel(c),
         blocked: this.blockedReason(c),
@@ -2431,6 +2477,13 @@ Click to open it.`
    */
   private async reloadAfterUnshare(slug: string): Promise<void> {
     await this.refreshInterviews(slug).catch((err) => console.warn('[teamwork] reload after turning off failed:', errorText(err)))
+  }
+
+  /** A calendar or Proton account was renamed: its name on Teamwork follows. */
+  calendarsRenamed(): void {
+    const slug = this.connection().workspaceSlug
+    if (!slug || !this.token()) return
+    void this.ensureShares(slug).catch((err) => console.warn('[teamwork] calendars not renamed:', errorText(err)))
   }
 
   /** A local calendar was added, changed or deleted: Teamwork follows (shared ones only). */
