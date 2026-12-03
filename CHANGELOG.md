@@ -9,6 +9,9 @@ How to use this file:
 - Write for users: what they can now do, or what works better. Not file names or code.
 -->
 
+## Unreleased
+- Interviews of the last 7 days follow your calendar on Teamwork like upcoming ones: one you add there is added, one you change is changed, and one you delete is deleted from Teamwork too (older past interviews are kept as they are). Callers aren't alerted about a removed interview that is already over.
+
 ## 1.2.13
 - Teamwork holds what you share: turning a calendar off for Teamwork (or making a local calendar private, or deleting it) removes all of its interviews there, past ones too, and they no longer show twice here.
 - Interviews assigned to you from someone else's calendar remind you and open from notifications again, also without the Team view.
