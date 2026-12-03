@@ -9,8 +9,9 @@ How to use this file:
 - Write for users: what they can now do, or what works better. Not file names or code.
 -->
 
-## Unreleased
+## 1.2.14
 - Interviews of the last 7 days follow your calendar on Teamwork like upcoming ones: one you add there is added, one you change is changed, and one you delete is deleted from Teamwork too (older past interviews are kept as they are). Callers aren't alerted about a removed interview that is already over.
+- **Copy interview info** on an event: role, company, start and end (UTC), time zone (Eastern by default), interviewer, their role (Recruiter by default), contact, source (Jobright by default) and notes (your own note on the event, text only), in your tracker's format. Check and correct them in the preview, then Copy. With a free Groq key (Settings → Interview info), role and company are read from the invitation when Teamwork doesn't have them. The interviewer and contact are the invitation's guests, comma-separated, without you and without anyone who declined. **Ctrl+Shift+C** on an open event opens it; pressed again (or Ctrl+Enter), it copies. Change or turn off the shortcut in Settings → Interview info.
 
 ## 1.2.13
 - Teamwork holds what you share: turning a calendar off for Teamwork (or making a local calendar private, or deleting it) removes all of its interviews there, past ones too, and they no longer show twice here.

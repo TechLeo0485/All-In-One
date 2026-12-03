@@ -1,6 +1,6 @@
 import type { AppSettings } from '@shared/types'
 import { DEFAULT_EVENT_STATUSES, DEFAULT_IMPORTANT_COLOR, normalizeStatuses } from '@shared/eventStatus'
-import { DEFAULT_SHORTCUT } from '@shared/shortcut'
+import { DEFAULT_COPY_INFO_SHORTCUT, DEFAULT_SHORTCUT } from '@shared/shortcut'
 import { DEFAULT_HOUR_HEIGHT } from '@shared/hourHeight'
 import { DEFAULT_THEME } from '@shared/theme'
 import { getDb } from './connection'
@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   closeToTray: true,
   launchAtStartup: false,
   globalShortcut: DEFAULT_SHORTCUT,
+  copyInfoShortcut: DEFAULT_COPY_INFO_SHORTCUT,
   // Off: several Google links fetched on a timer from one PC is what gets it rate limited.
   autoSyncMinutes: 0,
   eventStatuses: DEFAULT_EVENT_STATUSES,

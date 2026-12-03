@@ -190,6 +190,17 @@ export interface LocalEventInput {
   localCalendarId: string | null
 }
 
+/** The interview summary to copy, and how it was made. */
+export interface InterviewCopyResult {
+  copy: import('../interviewCopy').InterviewCopy
+  /** Groq read the invitation (else only the event's own details are filled in). */
+  analyzed: boolean
+  /** A Groq key is set in Settings. */
+  keySet: boolean
+  /** Why Groq couldn't read it this time, or null. */
+  error: string | null
+}
+
 /** A local calendar added besides the built-in "Local events". */
 export interface LocalCalendarRow {
   id: string
@@ -264,6 +275,8 @@ export interface AppSettings {
   launchAtStartup: boolean
   /** System-wide shortcut that shows/hides the window (Electron accelerator, e.g. "Alt+Shift+C"); '' = off */
   globalShortcut: string
+  /** In the app, with an event open: "Copy interview info" (pressed again in it: copy); '' = off */
+  copyInfoShortcut: string
 
   /* ----- sync ----- */
   /** Refresh non-Proton link calendars every N minutes (and at startup); 0 = off */
@@ -359,6 +372,14 @@ export interface CalendarApi {
      * use as `sourceUrl`, or null if cancelled.
      */
     pickIcsFile(): Promise<string | null>
+  }
+  /** The interview summary to copy into the member's tracker (read by Groq with their own key). */
+  interviewCopy: {
+    /** `again`: ask Groq again, though it read this invitation before. */
+    prepare(eventId: string, again?: boolean): Promise<InterviewCopyResult>
+    hasKey(): Promise<boolean>
+    /** Checks the key with Groq and keeps it encrypted on this computer; null removes it. */
+    setKey(key: string | null): Promise<void>
   }
   /** Local calendars besides the built-in "Local events". */
   localCalendars: {

@@ -13,6 +13,7 @@ import { isFileSource } from '@shared/sources'
 import { findStatus } from '@shared/eventStatus'
 import { MAX_NOTE_IMAGE_BYTES, NOTE_IMAGE_TYPES } from '@shared/noteImages'
 import { callerService } from '../services/caller/callerService'
+import { interviewCopyService } from '../services/interviewCopyService'
 import { overviewService } from '../services/overview/overviewService'
 import { connectionService } from '../services/connections/connectionService'
 import { fileSourceService } from '../services/fileSourceService'
@@ -83,6 +84,16 @@ export function registerIpcHandlers(hooks: HandlerHooks): void {
     hooks.onEventsChanged()
   })
   handle(IPC.calendarsPickIcsFile, (e) => fileSourceService.pickFile(BrowserWindow.fromWebContents(e.sender)))
+
+  // Interview summary for the member's tracker (Groq, with the member's own key).
+  handle(IPC.interviewCopyPrepare, (_e, eventId, again) => interviewCopyService.prepare(v.id(eventId, 'eventId'), again === true))
+  handle(IPC.interviewCopyHasKey, () => interviewCopyService.hasKey())
+  handle(IPC.interviewCopySetKey, (_e, key) => {
+    if (key === null) return interviewCopyService.setKey(null)
+    const trimmed = v.str(key, 'Groq key', { required: true, max: 200 }).trim()
+    if (!/^[A-Za-z0-9_-]{20,}$/.test(trimmed)) throw new Error('That does not look like a Groq key (it starts with gsk_).')
+    return interviewCopyService.setKey(trimmed)
+  })
 
   // Local calendars (besides the built-in Local events). Shared ones go to Teamwork.
   const localCalendarsChanged = (): void => {

@@ -10,6 +10,7 @@ import type {
   TeamworkInterview
 } from '@shared/types'
 import { DEFAULT_EVENT_STATUSES, DEFAULT_IMPORTANT_COLOR, findStatus, FOLLOW_UP_ID } from '@shared/eventStatus'
+import { matchesShortcut, shortcutKeys } from '@shared/shortcut'
 import { findMeetingUrl } from '@shared/meetingLink'
 import { isOverviewSource, isTeamworkSource } from '@shared/sources'
 import { describeRecurrence } from '@shared/recurrence'
@@ -29,7 +30,8 @@ import { linkify } from '../utils/linkify'
 import { renderDescription } from '../utils/richText'
 import { errorMessage } from '../utils/errors'
 import { placeNextTo } from '../utils/placement'
-import { BellIcon, ClockIcon, CloudUploadIcon, DownloadIcon, ExternalIcon, LinkIcon, LockIcon, MapPinIcon, RepeatIcon, StarIcon, UsersIcon, XIcon } from './icons'
+import { BellIcon, ClockIcon, CloudUploadIcon, CopyIcon, DownloadIcon, ExternalIcon, LinkIcon, LockIcon, MapPinIcon, RepeatIcon, StarIcon, UsersIcon, XIcon } from './icons'
+import { InterviewCopyDialog } from './InterviewCopyDialog'
 import { NotesEditor } from './NotesEditor'
 import { Button, ColorDot, isModalOpen, Spinner } from './ui'
 
@@ -121,6 +123,38 @@ function ImportantToggle({ event }: { event: CalendarEvent }) {
         <StarIcon size={12} stroke={color} fill={event.important ? color : 'none'} />
         Important
       </button>
+    </div>
+  )
+}
+
+/** "Copy interview info": the summary for the member's tracker, checked in a preview first. */
+function CopyInterviewInfo({ eventId }: { eventId: string }) {
+  const [open, setOpen] = useState(false)
+  const shortcut = useAppStore((s) => s.settings?.copyInfoShortcut ?? '')
+  // The shortcut (Settings → Interview info) works like the button while this event is open;
+  // the preview then handles it itself.
+  useEffect(() => {
+    if (open || !shortcut) return
+    const onKey = (e: KeyboardEvent): void => {
+      if (!matchesShortcut(e, shortcut) || isModalOpen()) return
+      e.preventDefault()
+      setOpen(true)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, shortcut])
+  return (
+    <div className="pl-6">
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        title={`Role, company, times, interviewer and contact, in your tracker's format${shortcut ? ` (${shortcutKeys(shortcut).join('+')})` : ''}`}
+        className="flex items-center gap-1.5 rounded-full border border-slate-700 px-2.5 py-1 text-xs text-slate-400 transition hover:border-slate-500 hover:text-slate-200"
+      >
+        <CopyIcon size={12} />
+        Copy interview info
+      </button>
+      {open && <InterviewCopyDialog eventId={eventId} onClose={() => setOpen(false)} />}
     </div>
   )
 }
@@ -1251,6 +1285,7 @@ export function EventDetailsPanel() {
               <>
                 <ImportantToggle event={event} />
                 <StatusPicker event={event} />
+                <CopyInterviewInfo key={`copy:${event.id}`} eventId={event.id} />
                 <TeamworkShare key={`share:${event.id}`} state={teamwork} />
               </>
             )}

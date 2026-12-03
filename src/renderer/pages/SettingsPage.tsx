@@ -5,7 +5,7 @@ import { AUTO_SYNC_OPTIONS } from '@shared/sources'
 import type { EventStatusDef } from '@shared/types'
 import { DEFAULT_IMPORTANT_COLOR, FOLLOW_UP_ID, MAX_STATUS_LABEL, MAX_STATUSES, newStatusId } from '@shared/eventStatus'
 import { nextUnusedColor } from '@shared/colors'
-import { DEFAULT_SHORTCUT, shortcutFromKeyEvent, shortcutKeys } from '@shared/shortcut'
+import { DEFAULT_COPY_INFO_SHORTCUT, DEFAULT_SHORTCUT, shortcutFromKeyEvent, shortcutKeys } from '@shared/shortcut'
 import { DEFAULT_HOUR_HEIGHT, HOUR_HEIGHT_STEP, MAX_HOUR_HEIGHT, MIN_HOUR_HEIGHT } from '@shared/hourHeight'
 import { MAX_TIME_ZONE_LABEL, systemTimeZone, tzOffsetMs, zoneFormatter } from '@shared/timezone'
 import { useAppStore } from '../stores/appStore'
@@ -55,6 +55,76 @@ function Row({ title, description, children }: { title: string; description?: Re
   )
 }
 
+/**
+ * The member's own Groq key, for "Copy interview info": the invitation is read
+ * to fill in the interviewer, their role, the contact and notes. Checked with
+ * Groq when saved, kept encrypted on this computer, never shown again.
+ */
+function InterviewInfoSection() {
+  const notify = useAppStore((s) => s.notify)
+  const [hasKey, setHasKey] = useState<boolean | null>(null)
+  const [key, setKey] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    void window.api.interviewCopy.hasKey().then(setHasKey).catch(() => setHasKey(false))
+  }, [])
+  const save = async (value: string | null): Promise<void> => {
+    setSaving(true)
+    setError(null)
+    try {
+      await window.api.interviewCopy.setKey(value)
+      setHasKey(value !== null)
+      setKey('')
+      notify(value ? 'Groq key saved' : 'Groq key removed')
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <Section title="Interview info">
+      <Row
+        title="Groq API key"
+        description="“Copy interview info” on an event asks Groq to read the invitation for the role, the company and the interviewer's title (the interviewers and contacts are the invitation's guests; notes are your own note on the event). Get a free key at console.groq.com. The invitation's text is sent to Groq; the key stays encrypted on this computer."
+      >
+        {hasKey ? (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-emerald-400">Key saved</span>
+            <Button variant="ghost" onClick={() => void save(null)} disabled={saving}>
+              Remove
+            </Button>
+          </div>
+        ) : (
+          <form
+            className="flex items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (key.trim()) void save(key.trim())
+            }}
+          >
+            <input
+              type="password"
+              className={`${inputClass} w-56!`}
+              placeholder="gsk_…"
+              value={key}
+              autoComplete="off"
+              aria-label="Groq API key"
+              onChange={(e) => setKey(e.target.value)}
+            />
+            <Button type="submit" variant="primary" disabled={saving || !key.trim()}>
+              {saving ? 'Checking…' : 'Save'}
+            </Button>
+          </form>
+        )}
+      </Row>
+      {error && <p className="pb-3 text-xs text-red-400">{error}</p>}
+      <ShortcutRow setting="copyInfoShortcut" />
+    </Section>
+  )
+}
+
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="mt-6 rounded-xl border border-slate-800 bg-slate-900 px-5 shadow-sm first:mt-0">
@@ -99,12 +169,18 @@ function ThemeRow() {
   )
 }
 
-/** System-wide show/hide shortcut: shows the current keys, records a new combination. */
-function ShortcutRow() {
-  const shortcut = useAppStore((s) => s.settings?.globalShortcut ?? '')
+/**
+ * A shortcut setting: shows the current keys, records a new combination. The
+ * system-wide show/hide one, or the in-app "Copy interview info" one.
+ */
+function ShortcutRow({ setting }: { setting: 'globalShortcut' | 'copyInfoShortcut' }) {
+  const shortcut = useAppStore((s) => s.settings?.[setting] ?? '')
+  const other = useAppStore((s) => s.settings?.[setting === 'globalShortcut' ? 'copyInfoShortcut' : 'globalShortcut'] ?? '')
   const updateSettings = useAppStore((s) => s.updateSettings)
   const [recording, setRecording] = useState(false)
   const [hint, setHint] = useState<string | null>(null)
+  const copyInfo = setting === 'copyInfoShortcut'
+  const defaultShortcut = copyInfo ? DEFAULT_COPY_INFO_SHORTCUT : DEFAULT_SHORTCUT
 
   useEffect(() => {
     if (!recording) return
@@ -117,8 +193,10 @@ function ShortcutRow() {
       const result = shortcutFromKeyEvent(e)
       if ('pending' in result) return // only modifiers so far
       if ('error' in result) return setHint(result.error)
+      // The same keys for both: the system-wide one would always win.
+      if (result.accelerator === other) return setHint('That is already the other shortcut; press another combination.')
       setRecording(false)
-      void updateSettings({ globalShortcut: result.accelerator })
+      void updateSettings({ [setting]: result.accelerator })
     }
     const stop = (): void => setRecording(false)
     window.addEventListener('keydown', onKey, true)
@@ -128,7 +206,7 @@ function ShortcutRow() {
       window.removeEventListener('blur', stop)
       void window.api.app.suspendShortcut(false)
     }
-  }, [recording, updateSettings])
+  }, [recording, updateSettings, setting, other])
 
   const start = (): void => {
     setHint(null)
@@ -137,11 +215,13 @@ function ShortcutRow() {
 
   return (
     <Row
-      title="Show / hide shortcut"
+      title={copyInfo ? 'Copy interview info shortcut' : 'Show / hide shortcut'}
       description={
         recording
           ? (hint ?? 'Press the new key combination, or Esc to cancel.')
-          : 'Works anywhere in Windows: brings the app to the front, or hides it to the tray when it is already in front.'
+          : copyInfo
+            ? 'With an event open in the app: opens “Copy interview info”; press it again there (or Ctrl+Enter) to copy.'
+            : 'Works anywhere in Windows: brings the app to the front, or hides it to the tray when it is already in front.'
       }
     >
       <div className="flex items-center gap-2">
@@ -164,11 +244,16 @@ function ShortcutRow() {
           <>
             <Button onClick={start}>{shortcut ? 'Change' : 'Set'}</Button>
             {shortcut ? (
-              <Button variant="ghost" onClick={() => void updateSettings({ globalShortcut: '' })}>
+              <Button variant="ghost" onClick={() => void updateSettings({ [setting]: '' })}>
                 Turn off
               </Button>
             ) : (
-              <Button variant="ghost" onClick={() => void updateSettings({ globalShortcut: DEFAULT_SHORTCUT })}>
+              <Button
+                variant="ghost"
+                disabled={defaultShortcut === other}
+                title={defaultShortcut === other ? 'The other shortcut uses these keys' : undefined}
+                onClick={() => void updateSettings({ [setting]: defaultShortcut })}
+              >
                 Use default
               </Button>
             )}
@@ -763,7 +848,7 @@ export function SettingsPage() {
               onChange={(closeToTray) => void updateSettings({ closeToTray })}
             />
           </Row>
-          <ShortcutRow />
+          <ShortcutRow setting="globalShortcut" />
           <Row title="Start with Windows" description="Starts hidden in the tray when you sign in to Windows. Proton calendars are not downloaded.">
             <Toggle
               checked={settings.launchAtStartup}
@@ -825,6 +910,8 @@ export function SettingsPage() {
         <Section title="Event status">
           <StatusEditor />
         </Section>
+
+        <InterviewInfoSection />
 
         <AboutSection />
       </div>

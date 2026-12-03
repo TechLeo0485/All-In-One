@@ -5,6 +5,8 @@
  */
 
 export const DEFAULT_SHORTCUT = 'Alt+Shift+C'
+/** In the app (not system-wide): with an event open, "Copy interview info"; pressed again there, copies. */
+export const DEFAULT_COPY_INFO_SHORTCUT = 'Ctrl+Shift+C'
 
 const MODIFIERS = ['Ctrl', 'Alt', 'Shift', 'Super'] as const
 
@@ -90,6 +92,16 @@ export function isValidShortcut(accelerator: string): boolean {
   if (parts.some((p) => !(MODIFIERS as readonly string[]).includes(p)) || new Set(parts).size !== parts.length) return false
   const validKey = /^[A-Z0-9]$/.test(key) || F_KEY_RE.test(key) || KEY_NAMES.has(key)
   return validKey && (parts.length > 0 || F_KEY_RE.test(key))
+}
+
+/** Whether a key press is this shortcut ('' = off: never). */
+export function matchesShortcut(
+  e: { code: string; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; metaKey: boolean },
+  accelerator: string
+): boolean {
+  if (!accelerator) return false
+  const pressed = shortcutFromKeyEvent(e)
+  return 'accelerator' in pressed && pressed.accelerator === accelerator
 }
 
 /** "Alt+Shift+C" -> ["Alt", "Shift", "C"] for display (Super is shown as Win). */

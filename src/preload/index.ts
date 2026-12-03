@@ -15,6 +15,11 @@ const api: CalendarApi = {
     remove: (id) => ipcRenderer.invoke(IPC.calendarsRemove, id),
     pickIcsFile: () => ipcRenderer.invoke(IPC.calendarsPickIcsFile)
   },
+  interviewCopy: {
+    prepare: (eventId, again) => ipcRenderer.invoke(IPC.interviewCopyPrepare, eventId, again),
+    hasKey: () => ipcRenderer.invoke(IPC.interviewCopyHasKey),
+    setKey: (key) => ipcRenderer.invoke(IPC.interviewCopySetKey, key)
+  },
   localCalendars: {
     list: () => ipcRenderer.invoke(IPC.localCalendarsList),
     create: (input) => ipcRenderer.invoke(IPC.localCalendarsCreate, input),

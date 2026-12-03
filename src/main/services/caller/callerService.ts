@@ -2645,6 +2645,15 @@ Click to open it.`
     return base
   }
 
+  /** Company, role and round Teamwork has for the interview behind an event, if any. */
+  interviewDetails(eventId: string): { company: string | null; role: string | null; round: string | null } | null {
+    const slug = this.connection().workspaceSlug
+    const event = eventRepository.get(eventId)
+    if (!slug || !event) return null
+    const interview = this.teamworkInfo(slug, event)?.interview
+    return interview ? { company: interview.company, role: interview.role, round: interview.round } : null
+  }
+
   /** The workspace interview behind an event: its own Teamwork event, or the member's event that became one. */
   private teamworkInfo(slug: string, event: CalendarEvent | null): CallerEventShare['teamwork'] {
     if (!event) return null

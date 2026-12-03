@@ -201,6 +201,11 @@ export function settingsPatch(value: unknown): Partial<AppSettings> {
     if (shortcut && !isValidShortcut(shortcut)) fail('Invalid shortcut')
     out.globalShortcut = shortcut
   }
+  if (v.copyInfoShortcut !== undefined) {
+    const shortcut = str(v.copyInfoShortcut, 'Shortcut', { max: 60 })
+    if (shortcut && !isValidShortcut(shortcut)) fail('Invalid shortcut')
+    out.copyInfoShortcut = shortcut
+  }
   if (v.showLocalEvents !== undefined) out.showLocalEvents = Boolean(v.showLocalEvents)
   if (v.localEventColor !== undefined) out.localEventColor = color(v.localEventColor, 'Local event color')
   if (v.importantColor !== undefined) out.importantColor = color(v.importantColor, 'Important color')

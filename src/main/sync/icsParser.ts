@@ -148,6 +148,11 @@ export function parseIcs(calendarId: string, icsText: string, options: ParseOpti
  * email (Google names primary calendars after the account).
  */
 function ownerHints(root: ICAL.Component, sourceUrl: string | undefined): string[] {
+  return calendarOwnerHints(sourceUrl, String(root.getFirstPropertyValue('x-wr-calname') ?? ''))
+}
+
+/** Owner hints from a calendar's link and name (see ownerHints), also usable after the sync. */
+export function calendarOwnerHints(sourceUrl: string | undefined, calendarName: string): string[] {
   const hints: string[] = []
   const fromUrl = /\/calendar\/ical\/([^/]+)\//i.exec(sourceUrl ?? '')?.[1]
   if (fromUrl) {
@@ -157,7 +162,7 @@ function ownerHints(root: ICAL.Component, sourceUrl: string | undefined): string
       // malformed escape: no hint from the link
     }
   }
-  hints.push(String(root.getFirstPropertyValue('x-wr-calname') ?? '').trim())
+  hints.push(calendarName.trim())
   return hints.filter((h) => h.includes('@')).map((h) => h.toLowerCase())
 }
 
@@ -168,7 +173,7 @@ function ownerHints(root: ICAL.Component, sourceUrl: string | undefined): string
  * every invitation in their calendar (organizers don't count: someone who sends many
  * invites would tie with the owner); a tie means we can't tell, so no RSVPs.
  */
-function ownerEmail(events: SyncedEventData[], hints: string[]): string | null {
+export function ownerEmail(events: Array<{ attendees: EventAttendee[] }>, hints: string[]): string | null {
   const lists = new Map<string, number>()
   for (const e of events) {
     const guests = e.attendees.filter((a) => !a.isOrganizer && a.email).map((a) => a.email.toLowerCase())
